@@ -43,6 +43,7 @@ RTL_FILES = [
     "ring_sram.v",
     "route_table.v",
     "listener.v",
+    "cfg_latch.v",
     "cfg_regs.v",
     "lane_seq.v",
     "host_spi.v",
@@ -157,12 +158,13 @@ def build_cxxrtl(force=False):
         return so_file
 
     vfiles = " ".join(os.path.join(RTL_DIR, f) for f in RTL_FILES)
+    latch_list = os.path.join(BUILD_DIR, "latches.txt")
     yosys_cmd = (
         f"read_verilog -DLOOM_BEHAV_SRAM -I{RTL_DIR} {vfiles}; "
         f"hierarchy -check -top tt_um_pratyush_n_loom; "
         f"proc; opt -fast; "
         f"check -assert; "
-        f"select -assert-none t:$dlatch t:$dlatch_sr t:$adlatch; "
+        f"tee -o {latch_list} select -list t:$dlatch t:$dlatch_sr t:$adlatch; "
         f"write_cxxrtl -O4 {cxx_file}"
     )
     print("[1/2] Running Yosys lint, latch check, and CXXRTL generation...")
@@ -171,7 +173,12 @@ def build_cxxrtl(force=False):
         print(res.stdout)
         print(res.stderr)
         raise RuntimeError("Yosys check / CXXRTL generation failed!")
-    print("      Yosys check -assert & zero-latch assertion PASSED!")
+    # Latches are allowed ONLY inside loom_cfg_latch (the deliberate config latch bank).
+    bad = [l.strip() for l in open(latch_list) if "/" in l and "loom_cfg_latch" not in l.split("/")[0]]
+    nlat = sum(1 for l in open(latch_list) if "/" in l)
+    if bad:
+        raise RuntimeError(f"Unexpected latches outside loom_cfg_latch: {bad[:5]}")
+    print(f"      Yosys check -assert PASSED; {nlat} latch cells, all inside loom_cfg_latch (none elsewhere)")
 
     with open(wrap_file, "w") as f:
         f.write(CPP_HARNESS)

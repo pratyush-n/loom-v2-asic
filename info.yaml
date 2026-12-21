@@ -13,6 +13,7 @@ project:
     - "tt_um_pratyush_n_loom.v"
     - "host_spi.v"
     - "cfg_regs.v"
+    - "cfg_latch.v"
     - "imem_sram.v"
     - "fixed_fetch.v"
     - "lane_seq.v"

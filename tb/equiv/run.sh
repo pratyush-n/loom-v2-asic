@@ -16,3 +16,8 @@ for nl in 4 3 2; do
     -o build/route_equiv.vvp tb_route_equiv.v route_table_ref.v $SRC/route_table.v
   vvp -n build/route_equiv.vvp | grep -E "MISMATCH|equivalence" | tail -3
 done
+for nl in 4 3 2; do
+  iverilog -g2012 -DSIM -I$SRC -P tb_cfg_equiv.NLANES=$nl -P tb_cfg_equiv.SEED=$nl \
+    -o build/cfg_equiv.vvp tb_cfg_equiv.v cfg_regs_ref.v $SRC/cfg_regs.v $SRC/cfg_latch.v
+  vvp -n build/cfg_equiv.vvp | grep -E "MISMATCH|equivalence" | tail -3
+done

@@ -110,19 +110,33 @@ module ring_sram #(
     output wire [NLANES*11-1:0]    rx_ring_level,
     output wire [NLANES*11-1:0]    tx_ring_level
 );
+    // ------------------------------------------------------------------------------------------
+    // Area-reduced implementation (21 Dec 2026). Same ports and cycle behaviour as the original.
+    //  * The single-port SRAM serves one requester per cycle, so all grant-path ring updates share
+    //    ONE descriptor read mux, ONE free-space check, ONE pointer incrementer and ONE write-back
+    //    port indexed by the granted ring (the original duplicated these per requester type).
+    //  * TX consumer state (stage_held, mark, mark_ptr, mark_held) is kept per LANE instead of per
+    //    ring: only the consuming lane ever changes it. A ring's protected byte count looks up the
+    //    lane that consumes it. Equivalent to the per-ring model while each ring has at most one
+    //    consuming lane (always true unless two lanes chain onto the same ring, which the host
+    //    must not configure).
+    // Checked cycle-for-cycle against the original by tb/equiv (random differential sim).
+    // ------------------------------------------------------------------------------------------
     localparam NR = 10;
 
-    // 10 ring descriptors (10-bit pointers + 11-bit size/level)
-    reg [9:0]  r_base      [0:NR-1];
-    reg [10:0] r_size      [0:NR-1];
-    reg [9:0]  r_wr_ptr    [0:NR-1];
-    reg [9:0]  r_rd_ptr    [0:NR-1];
-    reg [10:0] r_level     [0:NR-1];
-    reg        r_marked    [0:NR-1];
-    reg [9:0]  r_mark_ptr  [0:NR-1];
-    reg [10:0] r_mark_held [0:NR-1];
-    reg [1:0]  r_stage_held[0:NR-1];
-    reg [9:0]  r_tot_wr    [0:NR-1];
+    // Per-ring descriptors
+    reg [9:0]  r_base   [0:NR-1];
+    reg [10:0] r_size   [0:NR-1];
+    reg [9:0]  r_wr_ptr [0:NR-1];
+    reg [9:0]  r_rd_ptr [0:NR-1];
+    reg [10:0] r_level  [0:NR-1];
+    reg [9:0]  r_tot_wr [0:NLANES-1];   // only RX rings (4..3+NLANES) report a write position
+
+    // Per-lane TX consumer state
+    reg            l_marked     [0:NLANES-1];
+    reg [9:0]      l_mark_ptr   [0:NLANES-1];
+    reg [10:0]     l_mark_held  [0:NLANES-1];
+    reg [1:0]      l_stage_held [0:NLANES-1];
 
     // Per-lane 2-byte TX & RX staging buffers
     reg [7:0]  tx_s0  [0:NLANES-1];
@@ -133,39 +147,12 @@ module ring_sram #(
     reg [1:0]  rx_cnt [0:NLANES-1];
     reg [NLANES-1:0] rx_ovf_pulse;
 
-    // 10-requester bounded round-robin pointer
     reg [3:0] rr_ptr;
-
-    // Registered SRAM read tracking (1-cycle latency)
     reg       rd_pend;
     reg [1:0] rd_kind;  // 0=lane_tx_stage, 1=host_rx, 2=host_peek
     reg [1:0] rd_lane;
 
-    // Helper: effective TX ring index for lane i
-    function [3:0] eff_tx_ring;
-        input [1:0] li;
-        begin
-            if (ENABLE_RING_CHAIN && lane_chain_en[li])
-                eff_tx_ring = lane_tx_ring_src[li*4 +: 4];
-            else
-                eff_tx_ring = {2'b00, li};
-        end
-    endfunction
 
-    // Helper: compute protected bytes & free space for ring idx
-    function [10:0] ring_space;
-        input [3:0] idx;
-        reg   [10:0] prot;
-        begin
-            prot = r_level[idx] + (r_marked[idx] ? r_mark_held[idx] : {9'd0, r_stage_held[idx]});
-            if (r_size[idx] > prot)
-                ring_space = r_size[idx] - prot;
-            else
-                ring_space = 11'd0;
-        end
-    endfunction
-
-    // Helper: wrap pointer + 1 mod size
     function [9:0] ptr_inc;
         input [9:0]  p;
         input [10:0] sz;
@@ -177,7 +164,6 @@ module ring_sram #(
         end
     endfunction
 
-    // Helper: wrap pointer - n mod size (n in 0..2)
     function [9:0] ptr_sub2;
         input [9:0]  p;
         input [1:0]  n;
@@ -192,37 +178,43 @@ module ring_sram #(
         end
     endfunction
 
-    // Gate host level-sensitive requests while an ack/read is already in flight
+    integer k, i;
+
+    reg [3:0]  eff   [0:NLANES-1];
+    reg [NR-1:0] lvl_nz;
+    always @* begin
+        // Written out (not via eff_tx_ring) so @* sees lane_chain_en / lane_tx_ring_src:
+        // Verilog-2001 @* does not look inside functions, which made Icarus miss chaining updates.
+        for (k = 0; k < NLANES; k = k + 1)
+            eff[k] = (ENABLE_RING_CHAIN && lane_chain_en[k]) ? lane_tx_ring_src[k*4 +: 4] : k[3:0];
+        for (k = 0; k < NR; k = k + 1)
+            lvl_nz[k] = (r_level[k] != 11'd0);
+    end
+
+    // Host request gating (unchanged)
     wire host_peek_pend = (rd_pend && (rd_kind == 2'd2)) || host_peek_valid;
     wire host_rx_pend   = (rd_pend && (rd_kind == 2'd1)) || host_rx_valid;
     wire host_peek_eff  = host_peek_req && !host_peek_pend;
     wire host_tx_eff    = host_tx_req   && !host_tx_ack;
     wire host_rx_eff    = host_rx_req   && !host_rx_pend;
 
-    // Build 10 requester vector
+    // 10 requesters
     reg [9:0] req_vec;
-    integer k;
     always @* begin
         req_vec = 10'd0;
         for (k = 0; k < NLANES; k = k + 1) begin
-            // 0..3: TX staging refill (account for in-flight read to this lane!)
             if ((tx_cnt[k] + ((rd_pend && rd_kind == 2'd0 && rd_lane == k[1:0]) ? 2'd1 : 2'd0) < 2'd2)
-                && (r_level[eff_tx_ring(k[1:0])] > 11'd0)
-                && !lane_tx_rewind[k]) begin
+                && lvl_nz[eff[k]]
+                && !lane_tx_rewind[k])
                 req_vec[k] = 1'b1;
-            end
-            // 4..7: RX staging drain
-            if (rx_cnt[k] > 2'd0) begin
+            if (rx_cnt[k] != 2'd0)
                 req_vec[4 + k] = 1'b1;
-            end
         end
-        // 8: Listener capture drain
         req_vec[8] = cap_push_req;
-        // 9: Host port (peek, tx push, or rx pop)
         req_vec[9] = host_peek_eff || host_tx_eff || host_rx_eff;
     end
 
-    // Bounded round-robin grant selection (scans starting at rr_ptr)
+    // Bounded round-robin (unchanged)
     reg       grant_vld;
     reg [3:0] grant_id;
     reg [3:0] cand;
@@ -241,69 +233,53 @@ module ring_sram #(
         end
     end
 
-    // SRAM control signals derived from grant_id
-    reg        sram_ce;
-    reg        sram_we;
+    // ---- Shared grant datapath ----
+    wire g_tx    = grant_vld && (grant_id < 4'd4);                       // lane TX refill (read)
+    wire g_rx    = grant_vld && (grant_id >= 4'd4) && (grant_id < 4'd8); // lane RX drain (write)
+    wire g_cap   = grant_vld && (grant_id == 4'd8);                      // capture (write)
+    wire g_host  = grant_vld && (grant_id == 4'd9);
+    wire g_hpeek = g_host && host_peek_eff;
+    wire g_htx   = g_host && !host_peek_eff && host_tx_eff;
+    wire g_hrx   = g_host && !host_peek_eff && !host_tx_eff && host_rx_eff;
+
+    reg [3:0] gr;   // granted ring
+    always @* begin
+        if (g_tx)        gr = eff[grant_id[1:0]];
+        else if (g_htx)  gr = host_tx_ring;
+        else if (g_hrx)  gr = host_rx_ring;
+        else             gr = grant_id;   // 4..7 RX rings, 8 capture
+    end
+
+    wire [9:0]  g_base  = r_base[gr];
+    wire [10:0] g_size  = r_size[gr];
+    wire [10:0] g_level = r_level[gr];
+    wire        g_is_rd = g_tx || g_hrx;
+    wire [9:0]  g_ptr   = g_is_rd ? r_rd_ptr[gr] : r_wr_ptr[gr];
+    wire [9:0]  g_ptr_n = ptr_inc(g_ptr, g_size);
+
+    // Bytes held by the lane consuming ring gr (0 if none)
+    reg [10:0] g_held;
+    always @* begin
+        g_held = 11'd0;
+        for (k = 0; k < NLANES; k = k + 1)
+            if (eff[k] == gr)
+                g_held = l_marked[k] ? l_mark_held[k] : {9'd0, l_stage_held[k]};
+    end
+    wire [10:0] g_prot  = g_level + g_held;
+    wire        g_space = (g_size > g_prot);
+
+    wire g_do_wr = (g_rx || g_cap || g_htx) && g_space;
+    wire g_do_rd = g_tx || (g_hrx && (g_level != 11'd0));
+
+    reg        sram_ce, sram_we;
     reg [9:0]  sram_addr;
     reg [7:0]  sram_wdata;
     wire [7:0] sram_rdata;
-    reg [3:0]  grant_ring;
-
     always @* begin
-        sram_ce    = 1'b0;
-        sram_we    = 1'b0;
-        sram_addr  = 10'd0;
-        sram_wdata = 8'd0;
-        grant_ring = 4'd0;
-        if (grant_vld) begin
-            if (grant_id < 4'd4) begin
-                // Lane TX staging read
-                grant_ring = eff_tx_ring(grant_id[1:0]);
-                sram_ce    = 1'b1;
-                sram_we    = 1'b0;
-                sram_addr  = r_base[grant_ring] + r_rd_ptr[grant_ring];
-            end else if (grant_id < 4'd8) begin
-                // Lane RX staging write
-                grant_ring = grant_id;
-                if (ring_space(grant_ring) > 11'd0) begin
-                    sram_ce    = 1'b1;
-                    sram_we    = 1'b1;
-                    sram_addr  = r_base[grant_ring] + r_wr_ptr[grant_ring];
-                    sram_wdata = rx_s0[grant_id[1:0]];
-                end
-            end else if (grant_id == 4'd8) begin
-                // Listener capture write to ring 8
-                grant_ring = 4'd8;
-                if (ring_space(4'd8) > 11'd0) begin
-                    sram_ce    = 1'b1;
-                    sram_we    = 1'b1;
-                    sram_addr  = r_base[8] + r_wr_ptr[8];
-                    sram_wdata = cap_push_data;
-                end
-            end else begin
-                // Host port (priority: peek -> tx -> rx)
-                if (host_peek_eff) begin
-                    sram_ce   = 1'b1;
-                    sram_we   = 1'b0;
-                    sram_addr = host_peek_addr;
-                end else if (host_tx_eff) begin
-                    grant_ring = host_tx_ring;
-                    if (ring_space(host_tx_ring) > 11'd0) begin
-                        sram_ce    = 1'b1;
-                        sram_we    = 1'b1;
-                        sram_addr  = r_base[host_tx_ring] + r_wr_ptr[host_tx_ring];
-                        sram_wdata = host_tx_data;
-                    end
-                end else if (host_rx_eff) begin
-                    grant_ring = host_rx_ring;
-                    if (r_level[host_rx_ring] > 11'd0) begin
-                        sram_ce   = 1'b1;
-                        sram_we   = 1'b0;
-                        sram_addr = r_base[host_rx_ring] + r_rd_ptr[host_rx_ring];
-                    end
-                end
-            end
-        end
+        sram_ce    = g_hpeek || g_do_wr || g_do_rd;
+        sram_we    = g_do_wr;
+        sram_addr  = g_hpeek ? host_peek_addr : (g_base + g_ptr);
+        sram_wdata = g_cap ? cap_push_data : (g_htx ? host_tx_data : rx_s0[grant_id[1:0]]);
     end
 
     sram_1024x8 u_ring_sram (
@@ -315,12 +291,10 @@ module ring_sram #(
         .rdata (sram_rdata)
     );
 
-    assign cap_push_grant = grant_vld && (grant_id == 4'd8);
+    assign cap_push_grant = g_cap;
 
-    integer i;
     reg [3:0] rtx;
-    reg       rx_drain_i;
-    reg       tx_fill_i;
+    reg       tx_fill_i, rx_drain_i;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -335,7 +309,7 @@ module ring_sram #(
             host_peek_valid <= 1'b0;
             host_peek_data  <= 8'd0;
             rx_ovf_pulse    <= {NLANES{1'b0}};
-            // Default partition after reset: 8 lane rings x 96 B + capture 256 B + spare 0 B = 1024 B
+            // Default partition after reset: 8 lane rings x 96 B + capture 256 B + spare 0 B
             for (i = 0; i < NR; i = i + 1) begin
                 if (i < 8) begin
                     r_base[i] <= i * 10'd96;
@@ -347,16 +321,16 @@ module ring_sram #(
                     r_base[i] <= 10'd0;
                     r_size[i] <= 11'd0;
                 end
-                r_wr_ptr[i]     <= 10'd0;
-                r_rd_ptr[i]     <= 10'd0;
-                r_level[i]      <= 11'd0;
-                r_marked[i]     <= 1'b0;
-                r_mark_ptr[i]   <= 10'd0;
-                r_mark_held[i]  <= 11'd0;
-                r_stage_held[i] <= 2'd0;
-                r_tot_wr[i]     <= 10'd0;
+                r_wr_ptr[i] <= 10'd0;
+                r_rd_ptr[i] <= 10'd0;
+                r_level[i]  <= 11'd0;
             end
             for (i = 0; i < NLANES; i = i + 1) begin
+                r_tot_wr[i]     <= 10'd0;
+                l_marked[i]     <= 1'b0;
+                l_mark_ptr[i]   <= 10'd0;
+                l_mark_held[i]  <= 11'd0;
+                l_stage_held[i] <= 2'd0;
                 tx_s0[i]  <= 8'd0;
                 tx_s1[i]  <= 8'd0;
                 tx_cnt[i] <= 2'd0;
@@ -371,7 +345,7 @@ module ring_sram #(
             rx_ovf_pulse    <= {NLANES{1'b0}};
             rd_pend         <= 1'b0;
 
-            // ---- 1. Deliver registered SRAM read from previous cycle ----
+            // 1. Deliver registered SRAM read from previous cycle
             if (rd_pend) begin
                 if (rd_kind == 2'd1) begin
                     host_rx_valid <= 1'b1;
@@ -380,126 +354,107 @@ module ring_sram #(
                     host_peek_valid <= 1'b1;
                     host_peek_data  <= sram_rdata;
                 end
-                // rd_kind == 2'd0 handled jointly with lane_tx_pop below
             end
 
-            // ---- 2. Ring configuration update ----
+            // 2. Ring configuration update
             if (ring_cfg_we && ring_cfg_idx < 4'd10) begin
                 r_base[ring_cfg_idx] <= ring_cfg_base[9:0];
                 r_size[ring_cfg_idx] <= ring_cfg_size;
             end
+
             if (ring_reset_ptrs) begin
                 cap_overrun <= 1'b0;
                 for (i = 0; i < NR; i = i + 1) begin
-                    r_wr_ptr[i]     <= 10'd0;
-                    r_rd_ptr[i]     <= 10'd0;
-                    r_level[i]      <= 11'd0;
-                    r_marked[i]     <= 1'b0;
-                    r_mark_ptr[i]   <= 10'd0;
-                    r_mark_held[i]  <= 11'd0;
-                    r_stage_held[i] <= 2'd0;
-                    r_tot_wr[i]     <= 10'd0;
+                    r_wr_ptr[i] <= 10'd0;
+                    r_rd_ptr[i] <= 10'd0;
+                    r_level[i]  <= 11'd0;
                 end
                 for (i = 0; i < NLANES; i = i + 1) begin
+                    r_tot_wr[i]     <= 10'd0;
+                    l_marked[i]     <= 1'b0;
+                    l_mark_ptr[i]   <= 10'd0;
+                    l_mark_held[i]  <= 11'd0;
+                    l_stage_held[i] <= 2'd0;
                     tx_cnt[i] <= 2'd0;
                     rx_cnt[i] <= 2'd0;
                 end
             end else begin
-                // ---- 3. Execute arbiter grant ----
-                if (grant_vld) begin
+                // 3. Arbiter grant: one shared descriptor write-back
+                if (grant_vld)
                     rr_ptr <= (grant_id == 4'd9) ? 4'd0 : (grant_id + 4'd1);
-                    if (grant_id < 4'd4) begin
-                        // Pop from TX ring into registered SRAM read pipeline
-                        rtx = eff_tx_ring(grant_id[1:0]);
-                        r_rd_ptr[rtx]     <= ptr_inc(r_rd_ptr[rtx], r_size[rtx]);
-                        r_level[rtx]      <= r_level[rtx] - 11'd1;
-                        r_stage_held[rtx] <= r_stage_held[rtx] + 2'd1;
-                        if (r_marked[rtx])
-                            r_mark_held[rtx] <= r_mark_held[rtx] + 11'd1;
+
+                if (g_do_wr) begin
+                    r_wr_ptr[gr] <= g_ptr_n;
+                    r_level[gr]  <= g_level + 11'd1;
+                end
+                if (g_do_rd) begin
+                    r_rd_ptr[gr] <= g_ptr_n;
+                    r_level[gr]  <= g_level - 11'd1;
+                end
+                // Write position of RX rings counts every write (lane drain or host push)
+                if (g_do_wr && (gr >= 4'd4) && (gr < 4'd4 + NLANES))
+                    r_tot_wr[gr[1:0]] <= r_tot_wr[gr[1:0]] + 10'd1;
+                if (g_rx && !g_space)
+                    rx_ovf_pulse[grant_id[1:0]] <= 1'b1;
+                if (g_cap && !g_space)
+                    cap_overrun <= 1'b1;
+
+                if (g_tx) begin
+                    l_stage_held[grant_id[1:0]] <= l_stage_held[grant_id[1:0]] + 2'd1;
+                    if (l_marked[grant_id[1:0]])
+                        l_mark_held[grant_id[1:0]] <= l_mark_held[grant_id[1:0]] + 11'd1;
+                    rd_pend <= 1'b1;
+                    rd_kind <= 2'd0;
+                    rd_lane <= grant_id[1:0];
+                end
+                if (g_hpeek) begin
+                    rd_pend <= 1'b1;
+                    rd_kind <= 2'd2;
+                end
+                if (g_htx)
+                    host_tx_ack <= 1'b1;
+                if (g_hrx) begin
+                    if (g_level != 11'd0) begin
                         rd_pend <= 1'b1;
-                        rd_kind <= 2'd0;
-                        rd_lane <= grant_id[1:0];
-                    end else if (grant_id < 4'd8) begin
-                        // Drain RX staging byte into RX ring
-                        if (ring_space(grant_id) > 11'd0) begin
-                            r_wr_ptr[grant_id] <= ptr_inc(r_wr_ptr[grant_id], r_size[grant_id]);
-                            r_level[grant_id]  <= r_level[grant_id] + 11'd1;
-                            r_tot_wr[grant_id] <= r_tot_wr[grant_id] + 10'd1;
-                        end else begin
-                            rx_ovf_pulse[grant_id[1:0]] <= 1'b1;
-                        end
-                    end else if (grant_id == 4'd8) begin
-                        if (ring_space(4'd8) > 11'd0) begin
-                            r_wr_ptr[8] <= ptr_inc(r_wr_ptr[8], r_size[8]);
-                            r_level[8]  <= r_level[8] + 11'd1;
-                            r_tot_wr[8] <= r_tot_wr[8] + 10'd1;
-                        end else begin
-                            cap_overrun <= 1'b1;
-                        end
+                        rd_kind <= 2'd1;
                     end else begin
-                        // Host grant
-                        if (host_peek_eff) begin
-                            rd_pend <= 1'b1;
-                            rd_kind <= 2'd2;
-                        end else if (host_tx_eff) begin
-                            host_tx_ack <= 1'b1;
-                            if (ring_space(host_tx_ring) > 11'd0) begin
-                                r_wr_ptr[host_tx_ring] <= ptr_inc(r_wr_ptr[host_tx_ring], r_size[host_tx_ring]);
-                                r_level[host_tx_ring]  <= r_level[host_tx_ring] + 11'd1;
-                                r_tot_wr[host_tx_ring] <= r_tot_wr[host_tx_ring] + 10'd1;
-                            end
-                        end else if (host_rx_eff) begin
-                            if (r_level[host_rx_ring] > 11'd0) begin
-                                r_rd_ptr[host_rx_ring] <= ptr_inc(r_rd_ptr[host_rx_ring], r_size[host_rx_ring]);
-                                r_level[host_rx_ring]  <= r_level[host_rx_ring] - 11'd1;
-                                rd_pend                <= 1'b1;
-                                rd_kind                <= 2'd1;
-                            end else begin
-                                host_rx_valid <= 1'b1;
-                                host_rx_data  <= 8'd0;
-                            end
-                        end
+                        host_rx_valid <= 1'b1;
+                        host_rx_data  <= 8'd0;
                     end
                 end
 
-                // ---- 4. Per-lane TX/RX staging buffer updates & TXMARK/REWIND/COMMIT ----
+                // 4. Per-lane TX/RX staging and TXMARK/REWIND/COMMIT (later writes win, as before)
                 for (i = 0; i < NLANES; i = i + 1) begin
-                    rtx       = eff_tx_ring(i[1:0]);
-                    tx_fill_i = rd_pend && (rd_kind == 2'd0) && (rd_lane == i[1:0]);
+                    rtx        = eff[i];
+                    tx_fill_i  = rd_pend && (rd_kind == 2'd0) && (rd_lane == i[1:0]);
                     rx_drain_i = grant_vld && (grant_id == (4'd4 + i[3:0]));
 
-                    // TXMARK / TXREWIND / TXCOMMIT
                     if (lane_tx_mark[i]) begin
-                        r_mark_ptr[rtx]  <= ptr_sub2(r_rd_ptr[rtx], r_stage_held[rtx], r_size[rtx]);
-                        r_mark_held[rtx] <= {9'd0, r_stage_held[rtx]};
-                        r_marked[rtx]    <= 1'b1;
+                        l_mark_ptr[i]  <= ptr_sub2(r_rd_ptr[rtx], l_stage_held[i], r_size[rtx]);
+                        l_mark_held[i] <= {9'd0, l_stage_held[i]};
+                        l_marked[i]    <= 1'b1;
                     end else if (lane_tx_commit[i]) begin
-                        r_marked[rtx]    <= 1'b0;
-                        r_mark_held[rtx] <= 11'd0;
+                        l_marked[i]    <= 1'b0;
+                        l_mark_held[i] <= 11'd0;
                     end
 
                     if (lane_tx_rewind[i]) begin
-                        if (r_marked[rtx]) begin
-                            r_rd_ptr[rtx]     <= r_mark_ptr[rtx];
-                            r_level[rtx]      <= r_level[rtx] + r_mark_held[rtx];
-                            r_mark_held[rtx]  <= 11'd0;
-                            r_stage_held[rtx] <= 2'd0;
+                        if (l_marked[i]) begin
+                            r_rd_ptr[rtx]   <= l_mark_ptr[i];
+                            r_level[rtx]    <= r_level[rtx] + l_mark_held[i];
+                            l_mark_held[i]  <= 11'd0;
+                            l_stage_held[i] <= 2'd0;
                         end
                         tx_cnt[i] <= 2'd0;
                     end else begin
-                        // Update TX staging buffer (push from SRAM + pop by lane)
-                        if (lane_tx_pop[i] && r_stage_held[rtx] > 2'd0) begin
-                            // Account for simultaneous arbiter refill increment
+                        if (lane_tx_pop[i] && l_stage_held[i] != 2'd0) begin
                             if (!(grant_vld && grant_id == i[3:0]))
-                                r_stage_held[rtx] <= r_stage_held[rtx] - 2'd1;
+                                l_stage_held[i] <= l_stage_held[i] - 2'd1;
                             else
-                                r_stage_held[rtx] <= r_stage_held[rtx];
+                                l_stage_held[i] <= l_stage_held[i];
                         end
                         if (tx_fill_i && lane_tx_pop[i]) begin
-                            if (tx_cnt[i] == 2'd1) begin
-                                tx_s0[i]  <= sram_rdata;
-                                tx_cnt[i] <= 2'd1;
-                            end else if (tx_cnt[i] == 2'd2) begin
+                            if (tx_cnt[i] == 2'd2) begin
                                 tx_s0[i]  <= tx_s1[i];
                                 tx_s1[i]  <= sram_rdata;
                                 tx_cnt[i] <= 2'd2;
@@ -525,12 +480,8 @@ module ring_sram #(
                         end
                     end
 
-                    // Update RX staging buffer (push by lane + drain to SRAM)
                     if (lane_rx_push[i] && rx_drain_i) begin
-                        if (rx_cnt[i] == 2'd1) begin
-                            rx_s0[i]  <= lane_rx_data[i*8 +: 8];
-                            rx_cnt[i] <= 2'd1;
-                        end else if (rx_cnt[i] == 2'd2) begin
+                        if (rx_cnt[i] == 2'd2) begin
                             rx_s0[i]  <= rx_s1[i];
                             rx_s1[i]  <= lane_rx_data[i*8 +: 8];
                             rx_cnt[i] <= 2'd2;
@@ -566,15 +517,14 @@ module ring_sram #(
     genvar g;
     generate
         for (g = 0; g < NLANES; g = g + 1) begin : gen_ring_out
-            wire [3:0] r_src = eff_tx_ring(g[1:0]);
-            assign lane_tx_stage_vld[g]           = (tx_cnt[g] != 2'd0);
-            assign lane_tx_stage_cnt[g*2 +: 2]    = tx_cnt[g];
-            assign lane_tx_stage_data[g*8 +: 8]   = tx_s0[g];
-            assign lane_tx_avail_bytes[g*11 +: 11]= r_level[r_src] + {9'd0, tx_cnt[g]};
-            assign lane_rx_overrun[g]             = rx_ovf_pulse[g];
-            assign lane_rx_pos[g*10 +: 10]        = r_tot_wr[4 + g] + {8'd0, rx_cnt[g]};
-            assign tx_ring_level[g*11 +: 11]      = r_level[g];
-            assign rx_ring_level[g*11 +: 11]      = r_level[4 + g];
+            assign lane_tx_stage_vld[g]            = (tx_cnt[g] != 2'd0);
+            assign lane_tx_stage_cnt[g*2 +: 2]     = tx_cnt[g];
+            assign lane_tx_stage_data[g*8 +: 8]    = tx_s0[g];
+            assign lane_tx_avail_bytes[g*11 +: 11] = r_level[eff[g]] + {9'd0, tx_cnt[g]};
+            assign lane_rx_overrun[g]              = rx_ovf_pulse[g];
+            assign lane_rx_pos[g*10 +: 10]         = r_tot_wr[g] + {8'd0, rx_cnt[g]};
+            assign tx_ring_level[g*11 +: 11]       = r_level[g];
+            assign rx_ring_level[g*11 +: 11]       = r_level[4 + g];
         end
     endgenerate
 endmodule

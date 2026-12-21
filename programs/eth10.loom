@@ -1,0 +1,24 @@
+; 10BASE-T (Manchester, 10 Mbit/s) full duplex on two lanes.
+; Lane 0 TX: chip = 3 cycles (20 Mchip/s); symbol LUT 0 -> 1,0 / 1 -> 0,1; FCS via CRC-32 cascade (lanes 0+1).
+; Host writes [len-1 (16-bit LE)][55 55 55 55 55 55 55 D5][frame bytes]. FCS and TP_IDL are generated.
+etx:    WAIT TXAVAIL 12         ; head start for the host stream
+        LDR  X, TXWORD          ; X := frame length - 1
+        CRCA                    ; FCS accumulator := all ones
+        TX   32 FIFO            ; preamble
+        TX   32 FIFO            ; preamble + SFD
+        TX   8 FIFO C L         ; frame bytes into the FCS (zero-overhead repeat)
+        TX   32 CRC             ; FCS, complemented, x^31 first
+        SET  BND TX=1 AUX=0     ; TP_IDL: hold positive >= 250 ns
+        DLY  6
+        SET  REL TX AUX         ; release: zero differential
+        JMP  etx
+
+; Lane 2 RX: edge-anchored decode. Every accepted transition re-zeroes the phase; transitions inside
+; the 0.75-bit holdoff (bit boundaries) are ignored; the level right after a mid-bit transition is the bit.
+; FCS via CRC-32 cascade (lanes 2+3); end of frame = no transition for 1.5 bits.
+erx:    WAIT MATCH clr          ; lock on preamble, match SFD (...1010_1011)
+        CRCA
+        RXU  EDGE C             ; frame + FCS until the line stops toggling
+        FLUSH
+        STAT                    ; crc_ok <=> residue 0xC704DD7B
+        JMP  erx

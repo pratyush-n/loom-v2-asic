@@ -1,0 +1,22 @@
+; UART 8E1, full duplex. Lane 0 transmits, lane 1 receives (independent timing).
+; Parity is CRC-1 (poly x+1, init 0); the receiver checks parity as a zero residue.
+; Receiver order keeps the start-edge wait one jump away from the stop-bit sample (audit fix).
+
+utx:    WAIT TXAVAIL 1          ; wait for a byte from the host
+        CRCA                    ; parity accumulator := 0
+        TXI  1, 0               ; start bit
+        TX   8 FIFO C           ; 8 data bits, LSB first, fed to parity
+        TX   1 CRC              ; parity bit
+        TXI  1, 1               ; stop bit
+        JMP  utx
+
+urx:    RX   1 W D              ; wait for falling edge, hard-sync phase, sample mid start bit
+        JMP  LAST1 urx          ; false start (glitch shorter than half a bit)
+        CRCA                    ; parity := 0 (runs in the second half of the start bit)
+        RX   8 C                ; data -> RX FIFO, fed to parity
+        RX   1 C D              ; parity bit: residue must be 0
+        JMP  CRCBAD bad         ; parity error (decided during the stop bit)
+        RX   1 D                ; stop bit
+        JMP  LAST1 urx          ; good stop bit: straight back to the start-edge wait
+bad:    STAT                    ; tagged status byte: parity or framing error
+        JMP  urx

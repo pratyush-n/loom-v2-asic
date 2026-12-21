@@ -1,0 +1,11 @@
+; PS/2 device-to-host receiver (written after the architecture was frozen). The device drives CLK;
+; the lane runs in EXT mode and samples DATA on each falling CLK edge. Odd parity = CRC-1 with init 1.
+ps2:    CRCA                    ; parity accumulator := 1
+        RX   1 D                ; start bit
+        RX   8 C                ; data, LSB first -> FIFO
+        RX   1 C D              ; parity: residue 0 if the byte had odd parity
+        RX   1 D                ; stop bit
+        JMP  CRCBAD bad
+        JMP  ps2
+bad:    STAT                    ; tagged status byte: parity error
+        JMP  ps2

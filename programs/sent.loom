@@ -1,0 +1,6 @@
+; SAE J2716 SENT receiver: every falling edge pushes the elapsed time since the previous falling edge
+; (16-bit, little endian, in 60 MHz cycles). The host scales nibbles by the 56-tick sync pulse and
+; checks CRC-4: the line timing is on chip, the arithmetic that has no deadline is not.
+
+sent:   RX   9                  ; 9 captures per call (sync, status, 6 data, CRC)
+        JMP  sent

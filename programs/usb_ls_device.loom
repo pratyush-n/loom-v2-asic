@@ -1,0 +1,28 @@
+; USB 1.1 low-speed device, endpoint 0: receive SETUP + DATA0, check CRC5/CRC16 in hardware,
+; answer ACK within the bus turnaround window. Line coding (NRZI), bit (de)stuffing and the
+; differential driver are lane configuration; the program only describes the packet fields.
+
+usb:    WAIT MATCH clr           ; hunt SYNC: KJKJKJKK decodes to ...0000_0001
+        RX   8 S                 ; PID -> FIFO
+        JRX  NE LO 0xD, usb      ; not SETUP (PID[3:0]=1101): ignore
+        CRCA                     ; bank A = CRC5
+        RX   16 C S              ; ADDR(7) ENDP(4) CRC5(5)
+        JMP  CRCBAD bad
+        WAIT PINMATCH            ; EOP: SE0
+        WAIT MATCH clr           ; next SYNC
+        RX   8 S                 ; PID
+        JRX  NE LO 0x3, bad      ; expect DATA0 (PID[3:0]=0011)
+        CRCB                     ; bank B = CRC16
+        RXU  PIN C S             ; data + CRC16 until SE0 (residue check, no length needed)
+        JMP  CRCBAD bad
+        WAIT PINHI 1             ; end of EOP: D- back high (J)
+        DLY  2                   ; inter-packet gap, 2 bit times
+        TXI  8, 0x80, S          ; SYNC
+        TXI  8, 0xD2, S          ; ACK handshake
+        SET  BND TX=0 AUX=0      ; EOP: SE0 from the end of the last bit, for 2 bits
+        DLY  2
+        SET  DRV TX=0 AUX=1      ; J for 1 bit
+        DLY  1
+        SET  REL TX AUX          ; release the bus
+bad:    STAT                     ; status byte: CRC verdict and flags
+        JMP  usb

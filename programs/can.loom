@@ -1,0 +1,58 @@
+; CAN 2.0A node: transmit with bitwise arbitration; on loss, the same field continues as a receiver
+; and the winner's frame is received and ACKed; our frame is retried from the TX ring mark.
+; FIFO format both ways: ID(11) RTR IDE r0 DLC(4) data, MSB first, byte padded. A tagged STAT byte
+; follows each frame. Lane config sets trap = serr: a stuff error aborts any field and vectors there.
+
+can:    WAIT MATCH clr           ; bus integration / recovery: 11 recessive bits
+idle:   JMP  TXNE tx
+        LD   T, 1                ; listen, but re-check the TX ring every bit
+        CRCA
+        RX   1 W C S D           ; SOF: hard sync (start-edge latch covers the re-arm gap)
+        JMP  TIMEOUT idle
+        RX   12 C S              ; ID + RTR
+        JMP  LAST1 rrtr          ; remote frame: no data field
+        JMP  rctl
+tx:     TXMARK                   ; frame start in the TX ring (for retry)
+        CRCA
+        TXI  1, 0, S             ; SOF
+        TX   12 FIFO C S R A     ; ID + RTR: arbitrate; bits on the bus go to the RX FIFO
+        JMP  ARBLOST lost
+        JMP  LAST1 trtr          ; we sent a remote frame
+        TX   6 FIFO C S R        ; IDE r0 DLC (echoed)
+        LDR  X, RX 4 CLAMP8      ; data length from the echoed DLC
+        JMP  XZ tcrc
+        DECX
+        TX   8 FIFO C S R L      ; data bytes
+        JMP  tcrc
+trtr:   TX   6 FIFO C S R
+tcrc:   TXALIGN                  ; drop the byte padding
+        TX   15 CRC S            ; CRC sequence (stuffed)
+        TXI  1, 1                ; CRC delimiter
+        RX   1 D                 ; ACK slot: recessive from us, dominant if anyone ACKs
+        JMP  LAST1 retry
+        TXCOMMIT
+        JMP  eof
+retry:  TXREWIND
+        JMP  eof
+lost:   TXREWIND                 ; keep our frame for the next attempt
+        JMP  LAST1 rrtr          ; the winner sent a remote frame
+rctl:   RX   6 C S               ; IDE r0 DLC
+        LDR  X, RX 4 CLAMP8
+        JMP  XZ rcrc
+        DECX
+        RX   8 C S L             ; data bytes
+        JMP  rcrc
+rrtr:   RX   6 C S
+rcrc:   RX   15 C S D            ; CRC sequence: residue 0
+        RX   1 D                 ; CRC delimiter
+        JMP  CRCBAD eof
+        TXI  1, 0                ; ACK
+eof:    FLUSH
+        STAT
+        RX   11 D                ; ACK delimiter, EOF, intermission
+        JMP  TXNE tx             ; v2 4-cycle rule: branch directly to tx within the 15-cycle intermission window
+        JMP  idle
+serr:   TX   6 ZEROS             ; trap target: active error flag right after the stuff error
+        TXREWIND
+        STAT
+        JMP  can

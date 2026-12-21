@@ -1,0 +1,43 @@
+; I2C controller: register read with repeated START, clock stretching, multi-controller safe.
+; Host writes [addr+W][reg][addr+R][N-1]; N data bytes come back. A NACK pushes a STAT byte (bit0=1).
+; Lane: TX = SDA (open drain), CLK = SCL (open drain, clock-out with stretch), RX = SDA.
+
+i2c:    SET  DRV TX=1 CLK=1      ; release both lines: bus idle
+idle:   WAIT TXAVAIL 4
+        SET  DRV TX=0            ; START: SDA falls while SCL high
+        DLY  1
+        SET  DRV CLK=0
+        SET  REL TX CLK          ; hand SDA/SCL to the lane (SCL idles low between bits)
+        TX   8 FIFO A            ; address+W, arbitration on
+        RX   1 D                 ; ACK slot
+        JMP  LAST1 nack
+        TX   8 FIFO              ; register index
+        RX   1 D
+        JMP  LAST1 nack
+        DLY  1                   ; repeated START
+        SET  DRV TX=1 CLK=1
+        WAIT PINHI 1             ; SCL really high (target may stretch)
+        DLY  1
+        SET  DRV TX=0
+        DLY  1
+        SET  DRV CLK=0
+        SET  REL TX CLK
+        TX   8 FIFO              ; address+R
+        RX   1 D
+        JMP  LAST1 nack
+        LDR  X, TXBYTE           ; X := N-1
+        JMP  XZ last
+more:   RX   8                   ; data byte -> RX FIFO
+        TXI  1, 0                ; controller ACK
+        JMP  XDEC more
+last:   RX   8
+        TXI  1, 1                ; NACK the final byte
+        JMP  stop
+nack:   STAT                     ; bit0 = LAST = 1: target did not acknowledge
+stop:   DLY  1
+        SET  DRV TX=0 CLK=0
+        SET  DRV CLK=1           ; SCL high
+        WAIT PINHI 1
+        DLY  1
+        SET  DRV TX=1            ; STOP: SDA rises while SCL high
+        JMP  idle

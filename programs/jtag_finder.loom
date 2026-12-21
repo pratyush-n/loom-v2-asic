@@ -1,0 +1,31 @@
+; JTAG IDCODE probe using runtime ROUTE ("synapses") — LOOM v2 reverse-engineering demo.
+; Host owns P0..P7 for lane 0. For each candidate (TCK, TMS, TDO) pin assignment,
+; firmware executes ROUTE to rewire CLK/TX/RX at a chip boundary, resets TAP to
+; Test-Logic-Reset (5x TMS=1), transitions to Shift-DR (0, 1, 0, 0), shifts out
+; the 32-bit IDCODE on TDO, and returns TAP to TLR so TDO releases cleanly.
+
+scan:   ROUTE CLK, P0
+        ROUTE TX,  P1
+        ROUTE RX,  P2
+        TXI   5, 0x1F
+        TXI   4, 0x02
+        RX    32
+        TXI   5, 0x1F
+
+        ROUTE CLK, P3
+        ROUTE TX,  P4
+        ROUTE RX,  P5
+        TXI   5, 0x1F
+        TXI   4, 0x02
+        RX    32
+        TXI   5, 0x1F
+
+        ROUTE CLK, P2
+        ROUTE TX,  P5
+        ROUTE RX,  P7
+        TXI   5, 0x1F
+        TXI   4, 0x02
+        RX    32
+        TXI   5, 0x1F
+
+        HALT

@@ -1,0 +1,10 @@
+; SPI controller, modes 0-3 set by lane config (CPOL, clock points, sample delay).
+; Host writes [count-1][count bytes]; every MOSI byte returns one MISO byte in the RX FIFO.
+
+spi:    SET  DRV S0=1           ; CS idle high
+next:   LDR  X, TXBYTE          ; X := count-1  (zero-overhead repeat counter)
+        SET  DRV S0=0           ; CS low
+        TX   8 FIFO R L         ; full-duplex byte, repeated X more times
+        DLY  1                  ; finish the last SCK pulse
+        SET  DRV S0=1           ; CS high
+        JMP  next

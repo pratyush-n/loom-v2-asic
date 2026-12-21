@@ -1,0 +1,8 @@
+; WS2812B LED chain. Lane config makes each data bit a 3-chip symbol (chip = 25 cycles = 416.7 ns):
+;   0 -> 1,0,0  (T0H 417 ns, T0L 833 ns)     1 -> 1,1,0  (T1H 833 ns, T1L 417 ns)
+; Host writes [LED count - 1][G R B ...].
+
+ws:     LDR  X, TXBYTE          ; X := LEDs - 1
+        TX   24 FIFO L          ; 24 bits (72 chips) per LED, zero-overhead repeat
+        DLY  700                ; latch/reset: 700 chips = 292 us (> 280 us)
+        JMP  ws

@@ -1,0 +1,54 @@
+# Tiny Tapeout project information (LOOM v2 — 8x4 tiles, 60 MHz, IHP SG13G2)
+yaml_version: 6
+
+project:
+  title:        "LOOM v2 Programmable Protocol Engine"
+  author:       "LOOM Team"
+  discord:      ""
+  description:  "4-lane deterministic programmable protocol engine with 256x16 IMEM, 1024x8 ring SRAM, runtime route table, and 2-channel edge listener"
+  language:     "Verilog"
+  clock_hz:     60000000
+  tiles:        "8x4"
+  top_module:   "tt_um_loom"
+  source_files:
+    - "rtl/tt_um_loom.v"
+    - "rtl/host_spi.v"
+    - "rtl/cfg_regs.v"
+    - "rtl/imem_sram.v"
+    - "rtl/fixed_fetch.v"
+    - "rtl/lane_seq.v"
+    - "rtl/lane_timing.v"
+    - "rtl/lane_coding.v"
+    - "rtl/crc_pair.v"
+    - "rtl/lane_match.v"
+    - "rtl/ring_sram.v"
+    - "rtl/route_table.v"
+    - "rtl/listener.v"
+
+pinout:
+  ui[0]: "HSCK (Host SPI clock, mode 0, <=15 MHz)"
+  ui[1]: "HCS_n (Host SPI chip select, active low)"
+  ui[2]: "HMOSI (Host SPI MOSI)"
+  ui[3]: "P15 (Protocol input)"
+  ui[4]: "P16 (Protocol input)"
+  ui[5]: "P17 (Protocol input)"
+  ui[6]: "P18 (Protocol input)"
+  ui[7]: "P19 (Protocol input)"
+
+  uo[0]: "HMISO (Host SPI MISO)"
+  uo[1]: "P8 (Protocol output / optional HIRQ)"
+  uo[2]: "P9 (Protocol output)"
+  uo[3]: "P10 (Protocol output)"
+  uo[4]: "P11 (Protocol output)"
+  uo[5]: "P12 (Protocol output)"
+  uo[6]: "P13 (Protocol output)"
+  uo[7]: "P14 (Protocol output)"
+
+  uio[0]: "P0 (Protocol bidir: PP/OD/TS)"
+  uio[1]: "P1 (Protocol bidir: PP/OD/TS)"
+  uio[2]: "P2 (Protocol bidir: PP/OD/TS)"
+  uio[3]: "P3 (Protocol bidir: PP/OD/TS)"
+  uio[4]: "P4 (Protocol bidir: PP/OD/TS)"
+  uio[5]: "P5 (Protocol bidir: PP/OD/TS)"
+  uio[6]: "P6 (Protocol bidir: PP/OD/TS)"
+  uio[7]: "P7 (Protocol bidir: PP/OD/TS)"

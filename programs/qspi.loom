@@ -1,0 +1,15 @@
+; Quad SPI flash read, command 0x6B (fast read quad output): command + address on IO0,
+; 8 dummy clocks, data on IO0..IO3. Profile A = 1-bit lane, profile B = 4-bit lane.
+; Host writes [data bytes - 1][6B A2 A1 A0]; data bytes return in the RX FIFO.
+
+qspi:   SET  DRV S0=1           ; CS idle high
+next:   LDR  X, TXBYTE          ; X := data bytes - 1
+        SET  DRV S0=0
+        TX   32 FIFO            ; 0x6B + 24-bit address, 1 bit per clock
+        RX   8 D                ; 8 dummy clocks, IO released
+        PROFB                   ; switch the lane to 4 bits per clock
+        RX   8 L                ; 2 clocks per byte, zero-overhead repeat
+        PROFA
+        DLY  1
+        SET  DRV S0=1
+        JMP  next

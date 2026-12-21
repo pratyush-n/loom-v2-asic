@@ -1,0 +1,13 @@
+; DMX512 transmitter (written after the architecture was frozen, from the ISA reference only).
+; 250 kbaud, 8N2; BREAK >= 88 us, MARK-AFTER-BREAK >= 8 us. Host writes [slot count (16-bit LE)][slots].
+dmx:    LDR  X, TXWORD          ; X := number of slots including the start code
+        SET  DRV TX=0           ; BREAK
+        DLY  25                 ; 25 bit times = 100 us
+        SET  DRV TX=1           ; MARK AFTER BREAK
+        DLY  3                  ; 12 us
+        SET  REL TX
+slot:   TXI  1, 0               ; start bit
+        TX   8 FIFO             ; slot value, LSB first
+        TXI  2, 3               ; two stop bits
+        JMP  XDEC slot
+        JMP  dmx

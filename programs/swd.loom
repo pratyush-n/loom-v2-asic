@@ -1,0 +1,37 @@
+; SWD controller (ADIv5 read/write) — worked program from LOOM v2 architecture draft pp. 14-15.
+; Uses ONLY shifter, clock-out, tristate pin, and CRC-1 parity (zero symbol-plane presets).
+; Host writes [op 0=read 1=write][APnDP RnW A2 A3 in bits 0-3] and, for a write, 4 data bytes.
+; A read returns the ACK byte and 4 data bytes. Line reset not shown.
+
+swd:    TXMARK                  ; remember where this transaction starts, for a WAIT retry
+        LDR  X, TXBYTE          ; X := op (0=read, 1=write)
+        CRCA                    ; parity := 0
+        TXI  1, 1               ; start bit
+        TX   4 FIFO C           ; APnDP RnW A2 A3, fed to parity
+        TXALIGN                 ; drop the 4 unused bits of the request byte
+        TX   1 CRC              ; request parity
+        TXI  2, 2               ; stop 0, park 1 (immediate goes out LSB first)
+        RX   1 D                ; turnaround: our driver is off, target takes the line
+        RX   3                  ; ACK, LSB first
+        FLUSH                   ; push the 3-bit ACK so JRX can test it (OK=1 WAIT=2 FAULT=4)
+        JRX  NE LO 0x1, nak
+        TXCOMMIT
+        JMP  XZ rd
+        RX   1 D                ; write: turnaround back to us
+        CRCA
+        TX   32 FIFO C          ; WDATA
+        TX   1 CRC              ; data parity
+        JMP  swd
+rd:     CRCA
+        RX   32 C               ; RDATA to the RX FIFO, fed to parity
+        RX   1 C D              ; parity bit: residue must be 0
+        JMP  CRCBAD perr
+        RX   1 D                ; turnaround
+        JMP  swd
+perr:   STAT                    ; parity error: status to the host
+        RX   1 D
+        JMP  swd
+nak:    STAT                    ; WAIT or FAULT: status to the host
+        TXREWIND                ; put the request (and write data) back for a retry
+        RX   1 D                ; turnaround
+        JMP  swd                ; WAIT retries; on FAULT the host stops the lane and writes ABORT

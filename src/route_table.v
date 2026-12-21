@@ -111,123 +111,126 @@ module route_table #(
     reg [14:0] next_oe;
     reg [14:0] next_val;
 
-    integer p;
-    reg [2:0] owner;
-    reg [1:0] ln;
-    reg [4:0] txp, auxp, clkp, sidep;
-    reg [1:0] tmode, cmode, smode, wsel;
-    reg [3:0] wcnt;
+    // Area rework (21 Dec 2026): each lane decodes its own (oe, val) request for every pin P0..P14
+    // (pin index is a constant, so the role compares become small decoders), then each pin picks
+    // the request of its owner lane. Same priority as before: TX, then AUX, CLK, SIDE override in
+    // that order, then HIRQ on P8. The original evaluated the full role logic once per pin on
+    // owner-muxed lane fields. Checked against the original by tb/equiv (random differential sim).
+    integer p, l;
+    reg [NLANES*15-1:0] req_oe, req_val;
     reg       oe_p, val_p;
-    reg       lvl_tx, drv_tx, lvl_clk;
     reg [4:0] diff_off;
-    reg [7:0] pbits;
+    reg [3:0] wcnt;
+    reg       lvl_clk;
+    reg [2:0] owner;
 
     always @* begin
-        next_oe  = 15'd0;
-        next_val = 15'd0;
-        for (p = 0; p < 15; p = p + 1) begin
-            oe_p  = 1'b0;
-            val_p = 1'b1;
-            owner = pin_owner[p];
-            // Defaults so every temp is assigned on every path (Verilator LATCH lint)
-            ln = 2'd0; txp = 5'd0; auxp = 5'd0; clkp = 5'd0; sidep = 5'd0;
-            tmode = 2'd0; cmode = 2'd0; smode = 2'd0; wsel = 2'd0; wcnt = 4'd0;
-            drv_tx = 1'b0; lvl_tx = 1'b0; lvl_clk = 1'b0; pbits = 8'd0; diff_off = 5'd0;
-            if ((owner < NLANES[2:0]) && !owner[2]) begin
-                ln    = owner[1:0];
-                txp   = lane_tx_pin[ln*5 +: 5];
-                auxp  = lane_aux_pin[ln*5 +: 5];
-                clkp  = lane_clk_pin[ln*5 +: 5];
-                sidep = lane_side_base[ln*5 +: 5];
-                tmode = lane_tx_mode[ln*2 +: 2];
-                cmode = lane_clk_mode[ln*2 +: 2];
-                smode = lane_side_mode[ln*2 +: 2];
-                wsel  = lane_width_sel[ln*2 +: 2];
-                wcnt  = (wsel == 2'd0) ? 4'd1 : (wsel == 2'd1) ? 4'd2 : (wsel == 2'd2) ? 4'd4 : 4'd8;
-                drv_tx = lane_tx_drv[ln];
-                lvl_tx = lane_tx_lvl[ln];
-                pbits  = lane_par_bits[ln*8 +: 8];
-
-                // Priority: SIDE -> CLK -> AUX -> TX (matching Lane.drives order where later overrides)
+        req_oe  = {NLANES*15{1'b0}};
+        req_val = {NLANES*15{1'b1}};
+        for (l = 0; l < NLANES; l = l + 1) begin
+            for (p = 0; p < 15; p = p + 1) begin
+                oe_p  = 1'b0;
+                val_p = 1'b1;
+                diff_off = 5'd0;
+                lvl_clk  = 1'b0;
+                case (lane_width_sel[l*2 +: 2])
+                    2'd0: wcnt = 4'd1;
+                    2'd1: wcnt = 4'd2;
+                    2'd2: wcnt = 4'd4;
+                    default: wcnt = 4'd8;
+                endcase
                 // 1. TX (single or parallel multi-bit)
-                if (lane_par_en[ln]) begin
-                    if ((p[4:0] >= txp) && (p[4:0] < (txp + {1'b0, wcnt}))) begin
-                        diff_off = p[4:0] - txp;
-                        if (tmode == 2'd0) begin
-                            oe_p = 1'b1; val_p = drv_tx ? pbits[diff_off[2:0]] : lane_idle[ln];
-                        end else if (tmode == 2'd1) begin
-                            oe_p = drv_tx && !pbits[diff_off[2:0]]; val_p = 1'b0;
+                if (lane_par_en[l]) begin
+                    if ((p[4:0] >= lane_tx_pin[l*5 +: 5]) && (p[4:0] < (lane_tx_pin[l*5 +: 5] + {1'b0, wcnt}))) begin
+                        diff_off = p[4:0] - lane_tx_pin[l*5 +: 5];
+                        if (lane_tx_mode[l*2 +: 2] == 2'd0) begin
+                            oe_p = 1'b1; val_p = lane_tx_drv[l] ? lane_par_bits[l*8 + diff_off[2:0]] : lane_idle[l];
+                        end else if (lane_tx_mode[l*2 +: 2] == 2'd1) begin
+                            oe_p = lane_tx_drv[l] && !lane_par_bits[l*8 + diff_off[2:0]]; val_p = 1'b0;
                         end else begin
-                            oe_p = drv_tx; val_p = drv_tx ? pbits[diff_off[2:0]] : 1'b1;
+                            oe_p = lane_tx_drv[l]; val_p = lane_tx_drv[l] ? lane_par_bits[l*8 + diff_off[2:0]] : 1'b1;
                         end
                     end
-                end else if (txp == p[4:0]) begin
-                    if (tmode == 2'd0) begin
-                        oe_p = 1'b1; val_p = drv_tx ? lvl_tx : lane_idle[ln];
-                    end else if (tmode == 2'd1) begin
-                        oe_p = drv_tx && !lvl_tx; val_p = 1'b0;
+                end else if (lane_tx_pin[l*5 +: 5] == p[4:0]) begin
+                    if (lane_tx_mode[l*2 +: 2] == 2'd0) begin
+                        oe_p = 1'b1; val_p = lane_tx_drv[l] ? lane_tx_lvl[l] : lane_idle[l];
+                    end else if (lane_tx_mode[l*2 +: 2] == 2'd1) begin
+                        oe_p = lane_tx_drv[l] && !lane_tx_lvl[l]; val_p = 1'b0;
                     end else begin
-                        oe_p = drv_tx; val_p = drv_tx ? lvl_tx : 1'b1;
+                        oe_p = lane_tx_drv[l]; val_p = lane_tx_drv[l] ? lane_tx_lvl[l] : 1'b1;
                     end
                 end
-
                 // 2. AUX (diff or override)
-                if ((auxp == p[4:0]) && (lane_diff[ln] || lane_aux_ovr[ln])) begin
-                    if (lane_aux_ovr[ln]) begin
-                        if (tmode == 2'd0) begin
-                            oe_p = 1'b1; val_p = lane_aux_val[ln];
-                        end else if (tmode == 2'd1) begin
-                            oe_p = !lane_aux_val[ln]; val_p = 1'b0;
+                if ((lane_aux_pin[l*5 +: 5] == p[4:0]) && (lane_diff[l] || lane_aux_ovr[l])) begin
+                    if (lane_aux_ovr[l]) begin
+                        if (lane_tx_mode[l*2 +: 2] == 2'd1) begin
+                            oe_p = !lane_aux_val[l]; val_p = 1'b0;
                         end else begin
-                            oe_p = 1'b1; val_p = lane_aux_val[ln];
+                            oe_p = 1'b1; val_p = lane_aux_val[l];
                         end
-                    end else if (lane_diff[ln]) begin
-                        if (tmode == 2'd0) begin
-                            oe_p = 1'b1; val_p = drv_tx ? ~lvl_tx : lane_idle[ln];
-                        end else if (tmode == 2'd1) begin
-                            oe_p = drv_tx && lvl_tx; val_p = 1'b0;
+                    end else begin
+                        if (lane_tx_mode[l*2 +: 2] == 2'd0) begin
+                            oe_p = 1'b1; val_p = lane_tx_drv[l] ? ~lane_tx_lvl[l] : lane_idle[l];
+                        end else if (lane_tx_mode[l*2 +: 2] == 2'd1) begin
+                            oe_p = lane_tx_drv[l] && lane_tx_lvl[l]; val_p = 1'b0;
                         end else begin
-                            oe_p = drv_tx; val_p = drv_tx ? ~lvl_tx : 1'b1;
+                            oe_p = lane_tx_drv[l]; val_p = lane_tx_drv[l] ? ~lane_tx_lvl[l] : 1'b1;
                         end
                     end
                 end
-
                 // 3. CLK
-                if ((clkp == p[4:0]) && (lane_clkout[ln] || lane_clk_ovr[ln])) begin
-                    lvl_clk = lane_clk_ovr[ln] ? lane_clk_ovr_val[ln] : (lane_clk_level[ln] ^ lane_cpol[ln]);
-                    if (cmode == 2'd1) begin
+                if ((lane_clk_pin[l*5 +: 5] == p[4:0]) && (lane_clkout[l] || lane_clk_ovr[l])) begin
+                    lvl_clk = lane_clk_ovr[l] ? lane_clk_ovr_val[l] : (lane_clk_level[l] ^ lane_cpol[l]);
+                    if (lane_clk_mode[l*2 +: 2] == 2'd1) begin
                         oe_p = !lvl_clk; val_p = 1'b0;
                     end else begin
                         oe_p = 1'b1; val_p = lvl_clk;
                     end
                 end
-
                 // 4. SIDE0..3
-                if ((sidep < 5'd20) && (p[4:0] >= sidep) && (p[4:0] < (sidep + 5'd4))) begin
-                    diff_off = p[4:0] - sidep;
-                    if (lane_side_en[ln*4 + diff_off[1:0]]) begin
-                        if (smode == 2'd1) begin
-                            oe_p  = !lane_side_val[ln*4 + diff_off[1:0]];
+                if ((lane_side_base[l*5 +: 5] < 5'd20) && (p[4:0] >= lane_side_base[l*5 +: 5]) &&
+                    (p[4:0] < (lane_side_base[l*5 +: 5] + 5'd4))) begin
+                    diff_off = p[4:0] - lane_side_base[l*5 +: 5];
+                    if (lane_side_en[l*4 + diff_off[1:0]]) begin
+                        if (lane_side_mode[l*2 +: 2] == 2'd1) begin
+                            oe_p  = !lane_side_val[l*4 + diff_off[1:0]];
                             val_p = 1'b0;
                         end else begin
                             oe_p  = 1'b1;
-                            val_p = lane_side_val[ln*4 + diff_off[1:0]];
+                            val_p = lane_side_val[l*4 + diff_off[1:0]];
                         end
                     end
                 end
+                req_oe[l*15 + p]  = oe_p;
+                req_val[l*15 + p] = val_p;
             end
-
-            // Optional P8 = HIRQ override
-            if ((p == 8) && hirq_en) begin
-                oe_p  = 1'b1;
-                val_p = hirq_val;
-            end
-
-            next_oe[p]  = oe_p;
-            next_val[p] = oe_p ? val_p : 1'b0;
         end
     end
 
+    // Separate temporaries from the block above, so neither @* block re-triggers the other
+    integer q, m;
+    reg       sel_oe, sel_val;
+    always @* begin
+        next_oe  = 15'd0;
+        next_val = 15'd0;
+        for (q = 0; q < 15; q = q + 1) begin
+            owner = pin_owner[q];
+            sel_oe  = 1'b0;
+            sel_val = 1'b1;
+            for (m = 0; m < NLANES; m = m + 1) begin
+                if (owner == m[2:0]) begin
+                    sel_oe  = req_oe[m*15 + q];
+                    sel_val = req_val[m*15 + q];
+                end
+            end
+            if ((q == 8) && hirq_en) begin
+                sel_oe  = 1'b1;
+                sel_val = hirq_val;
+            end
+            next_oe[q]  = sel_oe;
+            next_val[q] = sel_oe ? sel_val : 1'b0;
+        end
+    end
     integer i;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin

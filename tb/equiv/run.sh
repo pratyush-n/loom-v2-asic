@@ -11,3 +11,8 @@ for nl in 4 3 2; do
     vvp -n build/ring_equiv.vvp | grep -E "MISMATCH|equivalence" | tail -3
   done
 done
+for nl in 4 3 2; do
+  iverilog -g2012 -I$SRC -P tb_route_equiv.NLANES=$nl -P tb_route_equiv.SEED=$nl \
+    -o build/route_equiv.vvp tb_route_equiv.v route_table_ref.v $SRC/route_table.v
+  vvp -n build/route_equiv.vvp | grep -E "MISMATCH|equivalence" | tail -3
+done

@@ -1,6 +1,7 @@
 // Block 4: LOOM v2 Instruction SRAM Wrapper (256 x 16, single port, registered 1-cycle read).
 // SRAM contents are intentionally NOT reset (lanes are halted after reset until host issues RUN).
-// Define SYNTH_IHP_MACRO for IHP SG13G2 physical macro instantiation.
+// The IHP macro is instantiated by default (synthesis/GDS and cocotb with the IHP model).
+// Define LOOM_BEHAV_SRAM to use a plain flop-array model instead (CXXRTL bench only).
 `timescale 1ns/1ps
 
 module imem_sram (
@@ -11,7 +12,19 @@ module imem_sram (
     input  wire [15:0] wdata,
     output reg  [15:0] rdata
 );
-`ifdef SYNTH_IHP_MACRO
+`ifdef LOOM_BEHAV_SRAM
+    reg [15:0] mem [0:255];
+
+    always @(posedge clk) begin
+        if (ce) begin
+            if (we) begin
+                mem[addr] <= wdata;
+            end else begin
+                rdata <= mem[addr];
+            end
+        end
+    end
+`else
     wire [15:0] macro_dout;
     RM_IHPSG13_1P_256x16_c2_bm_bist u_sram_256x16 (
         .A_CLK      (clk),
@@ -33,17 +46,5 @@ module imem_sram (
         .A_BIST_BM  (16'd0)
     );
     always @* rdata = macro_dout;
-`else
-    reg [15:0] mem [0:255];
-
-    always @(posedge clk) begin
-        if (ce) begin
-            if (we) begin
-                mem[addr] <= wdata;
-            end else begin
-                rdata <= mem[addr];
-            end
-        end
-    end
 `endif
 endmodule

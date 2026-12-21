@@ -4,7 +4,7 @@
 `timescale 1ns/1ps
 `include "loom_defs.vh"
 
-module tt_um_loom #(
+module tt_um_pratyush_n_loom #(
     parameter NLANES            = 4,
     parameter ENABLE_LISTENER   = 1,
     parameter ENABLE_RING_CHAIN = 1

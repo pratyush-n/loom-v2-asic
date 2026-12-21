@@ -13,7 +13,18 @@ module sram_1024x8 (
     input  wire [7:0] wdata,
     output reg  [7:0] rdata
 );
-`ifdef SYNTH_IHP_MACRO
+`ifdef LOOM_BEHAV_SRAM
+    reg [7:0] mem [0:1023];
+
+    always @(posedge clk) begin
+        if (ce) begin
+            if (we)
+                mem[addr] <= wdata;
+            else
+                rdata <= mem[addr];
+        end
+    end
+`else
     wire [7:0] macro_dout;
     RM_IHPSG13_1P_1024x8_c2_bm_bist u_sram_1024x8 (
         .A_CLK      (clk),
@@ -35,17 +46,6 @@ module sram_1024x8 (
         .A_BIST_BM  (8'd0)
     );
     always @* rdata = macro_dout;
-`else
-    reg [7:0] mem [0:1023];
-
-    always @(posedge clk) begin
-        if (ce) begin
-            if (we)
-                mem[addr] <= wdata;
-            else
-                rdata <= mem[addr];
-        end
-    end
 `endif
 endmodule
 

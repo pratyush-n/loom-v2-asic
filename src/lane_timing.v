@@ -140,7 +140,7 @@ module lane_timing (
     end
 
     // Crossing helper: {pre_wrap, post_wrap}
-    function [1:0] cross;
+    function [1:0] pt_cross;
         input [15:0] old_p;
         input [16:0] nw_p;
         input [3:0]  pt;
@@ -149,17 +149,17 @@ module lane_timing (
         begin
             pp = {pt, 12'd0};
             if (!en)
-                cross = 2'b00;
+                pt_cross = 2'b00;
             else if (!nw_p[16])
-                cross = {1'b0, (pp > old_p) && (pp <= nw_p[15:0])};
+                pt_cross = {1'b0, (pp > old_p) && (pp <= nw_p[15:0])};
             else
-                cross = {(pp > old_p), (pp <= nw_p[15:0])};
+                pt_cross = {(pp > old_p), (pp <= nw_p[15:0])};
         end
     endfunction
 
-    wire [1:0] cs = cross(phi, new17, ps, evaluate);
-    wire [1:0] cr = cross(phi, new17, pr, evaluate & pr_en);
-    wire [1:0] cf = cross(phi, new17, pf, evaluate & pf_en);
+    wire [1:0] cs = pt_cross(phi, new17, ps, evaluate);
+    wire [1:0] cr = pt_cross(phi, new17, pr, evaluate & pr_en);
+    wire [1:0] cf = pt_cross(phi, new17, pf, evaluate & pf_en);
 
     // EXT clock edge detection
     wire clk_rise = clk_in_now & ~clk_in_prev;

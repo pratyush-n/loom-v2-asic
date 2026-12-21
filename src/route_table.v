@@ -129,6 +129,10 @@ module route_table #(
             oe_p  = 1'b0;
             val_p = 1'b1;
             owner = pin_owner[p];
+            // Defaults so every temp is assigned on every path (Verilator LATCH lint)
+            ln = 2'd0; txp = 5'd0; auxp = 5'd0; clkp = 5'd0; sidep = 5'd0;
+            tmode = 2'd0; cmode = 2'd0; smode = 2'd0; wsel = 2'd0; wcnt = 4'd0;
+            drv_tx = 1'b0; lvl_tx = 1'b0; lvl_clk = 1'b0; pbits = 8'd0; diff_off = 5'd0;
             if ((owner < NLANES[2:0]) && !owner[2]) begin
                 ln    = owner[1:0];
                 txp   = lane_tx_pin[ln*5 +: 5];

@@ -2,8 +2,8 @@
 LOOM v2 RTL Verification Suite (Yosys Lint + Latch Check + CXXRTL Cycle-Accurate Simulation).
 
 1. Runs Yosys `hierarchy -check`, `proc`, `check -assert`, and `select -assert-none t:$dlatch*`
-   on every RTL block and top-level `tt_um_loom`.
-2. Compiles `tt_um_loom` (with behavioural 256x16 & 1024x8 SRAM wrappers) via Yosys CXXRTL + g++
+   on every RTL block and top-level `tt_um_pratyush_n_loom`.
+2. Compiles `tt_um_pratyush_n_loom` (with -DLOOM_BEHAV_SRAM flop models of the 256x16 & 1024x8 SRAMs) via Yosys CXXRTL + g++
    into a native C++ simulation shared library and drives the real Tiny Tapeout pins
    (`ui_in`, `uo_out`, `uio_in`, `uio_out`, `uio_oe`, `clk`, `rst_n`) over Mode-0 Host SPI!
 3. Verifies:
@@ -24,7 +24,7 @@ import subprocess
 import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-RTL_DIR = os.path.join(ROOT, "rtl")
+RTL_DIR = os.path.join(ROOT, "src")
 TB_DIR = os.path.join(ROOT, "tb")
 BUILD_DIR = os.path.join(TB_DIR, "build")
 _VENV_YOSYS = os.path.join(ROOT, ".venv", "bin", "yowasp-yosys")
@@ -46,20 +46,20 @@ RTL_FILES = [
     "cfg_regs.v",
     "lane_seq.v",
     "host_spi.v",
-    "tt_um_loom.v",
+    "tt_um_pratyush_n_loom.v",
 ]
 
 CPP_HARNESS = r"""
 #include "tt_um_loom_cxxrtl.cpp"
 #include <cstdint>
 
-static cxxrtl_design::p_tt__um__loom *dut = nullptr;
+static cxxrtl_design::p_tt__um__pratyush__n__loom *dut = nullptr;
 
 extern "C" {
 
 void dut_init() {
     if (dut) delete dut;
-    dut = new cxxrtl_design::p_tt__um__loom();
+    dut = new cxxrtl_design::p_tt__um__pratyush__n__loom();
     dut->p_ena.set<uint32_t>(1);
     dut->p_clk.set<uint32_t>(0);
     dut->p_rst__n.set<uint32_t>(0);
@@ -153,13 +153,13 @@ def build_cxxrtl(force=False):
     rtl_paths = [os.path.join(RTL_DIR, f) for f in RTL_FILES] + [os.path.join(RTL_DIR, "loom_defs.vh")]
     newest_rtl = max(os.path.getmtime(p) for p in rtl_paths)
     if (not force) and os.path.exists(so_file) and os.path.getmtime(so_file) >= newest_rtl:
-        print(f"[cache] Reusing up-to-date {so_file} (all rtl/*.v unchanged)")
+        print(f"[cache] Reusing up-to-date {so_file} (all src/*.v unchanged)")
         return so_file
 
     vfiles = " ".join(os.path.join(RTL_DIR, f) for f in RTL_FILES)
     yosys_cmd = (
-        f"read_verilog -I{RTL_DIR} {vfiles}; "
-        f"hierarchy -check -top tt_um_loom; "
+        f"read_verilog -DLOOM_BEHAV_SRAM -I{RTL_DIR} {vfiles}; "
+        f"hierarchy -check -top tt_um_pratyush_n_loom; "
         f"proc; opt -fast; "
         f"check -assert; "
         f"select -assert-none t:$dlatch t:$dlatch_sr t:$adlatch; "
@@ -191,7 +191,7 @@ def build_cxxrtl(force=False):
 
 
 class RtlChip:
-    """Cycle-accurate driver for the compiled `tt_um_loom` RTL over real pins."""
+    """Cycle-accurate driver for the compiled `tt_um_pratyush_n_loom` RTL over real pins."""
     def __init__(self, so_file):
         self.lib = ctypes.CDLL(so_file)
         self.lib.dut_init.argtypes = []
@@ -458,7 +458,7 @@ def run_rtl_tests(so_file):
           ecnt == 4 and min_lo == 40 and min_hi == 60 and max_iv == 60,
           f"edges={ecnt} (exp 4) min_lo={min_lo} (exp 40) min_hi={min_hi} (exp 60) max={max_iv}")
 
-    # 6. Non-interference determinism test on REAL RTL (tt_um_loom)!
+    # 6. Non-interference determinism test on REAL RTL (tt_um_pratyush_n_loom)!
     def run_rtl_det(enable_neighbors):
         chip.reset()
         chip.cmd_imem(u_words, base=0)

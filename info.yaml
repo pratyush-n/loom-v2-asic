@@ -1,29 +1,29 @@
-# Tiny Tapeout project information (LOOM v2 — 8x4 tiles, 60 MHz, IHP SG13G2)
-yaml_version: 6
-
+# Tiny Tapeout project information (LOOM v2, 8x4 tiles, 60 MHz, IHP SG13CMOS5L)
 project:
   title:        "LOOM v2 Programmable Protocol Engine"
-  author:       "LOOM Team"
+  author:       "LOOM team (pratyush-n, adityasrivasishta)"
   discord:      ""
   description:  "4-lane deterministic programmable protocol engine with 256x16 IMEM, 1024x8 ring SRAM, runtime route table, and 2-channel edge listener"
   language:     "Verilog"
   clock_hz:     60000000
   tiles:        "8x4"
-  top_module:   "tt_um_loom"
+  top_module:   "tt_um_pratyush_n_loom"
+  # Source files live in ./src. Keep in sync with PROJECT_SOURCES in test/Makefile.
   source_files:
-    - "rtl/tt_um_loom.v"
-    - "rtl/host_spi.v"
-    - "rtl/cfg_regs.v"
-    - "rtl/imem_sram.v"
-    - "rtl/fixed_fetch.v"
-    - "rtl/lane_seq.v"
-    - "rtl/lane_timing.v"
-    - "rtl/lane_coding.v"
-    - "rtl/crc_pair.v"
-    - "rtl/lane_match.v"
-    - "rtl/ring_sram.v"
-    - "rtl/route_table.v"
-    - "rtl/listener.v"
+    - "tt_um_pratyush_n_loom.v"
+    - "host_spi.v"
+    - "cfg_regs.v"
+    - "imem_sram.v"
+    - "fixed_fetch.v"
+    - "lane_seq.v"
+    - "lane_timing.v"
+    - "lane_coding.v"
+    - "crc_pair.v"
+    - "lane_match.v"
+    - "ring_sram.v"
+    - "route_table.v"
+    - "listener.v"
+    - "sram_bb.v"
 
 pinout:
   ui[0]: "HSCK (Host SPI clock, mode 0, <=15 MHz)"
@@ -52,3 +52,6 @@ pinout:
   uio[5]: "P5 (Protocol bidir: PP/OD/TS)"
   uio[6]: "P6 (Protocol bidir: PP/OD/TS)"
   uio[7]: "P7 (Protocol bidir: PP/OD/TS)"
+
+# Do not change!
+yaml_version: 6

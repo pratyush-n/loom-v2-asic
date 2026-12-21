@@ -10,14 +10,16 @@ Implementation of the **LOOM v2 architecture draft** (Tiny Tapeout 8×4 tiles, 6
 | `sim/loom.py` | Cycle-accurate Python reference model (256×16 IMEM, fixed-slot fetch + 2-entry prefetch, 1024×8 ring SRAM + 10-req bounded RR arbiter + 2-byte staging + sticky `OVERRUN`, 2-entry status queues, general fault vector, route table with `V0..V3` & pin-owner checks, 2-channel listener with glitch filter & 16-cycle auto-baud divider) |
 | `sim/test_v2.py` | 27-test Python verification suite covering all protocols (UART up to 3 Mbaud, SPI 15 MHz, I²C with stretching & NACK, CAN 2.0A arb/retry/fault vector, USB LS, WS2812B, QSPI 15 MHz, SENT, DMX512, PS/2, SWD worked program, JTAG pin finder, on-chip loopback `V1`, ring chaining bridge, listener/auto-baud, fault vector, `ROUTEERR`, `OVERRUN`, and 50-trial non-interference determinism) |
 | `programs/` | Protocol assembly programs including `swd.loom`, `jtag_finder.loom`, and updated `can.loom` |
-| `rtl/` | All 13 synthesizable Verilog-2001 RTL blocks + `loom_defs.vh` (every flop async-assert/sync-release reset, zero latches, parameterized `NLANES = 2/3/4`, `ENABLE_LISTENER`, `ENABLE_RING_CHAIN`) |
+| `src/` | All 13 synthesizable Verilog-2001 RTL blocks + `loom_defs.vh` (every flop async-assert/sync-release reset, zero latches, parameterized `NLANES = 2/3/4`, `ENABLE_LISTENER`, `ENABLE_RING_CHAIN`) |
 | `tb/verify_rtl.py` | Yosys `check -assert` + zero-latch verification + CXXRTL native full-chip RTL testbench driven over real Mode-0 Host SPI pins |
-| `info.yaml` | Tiny Tapeout 8×4 tile project descriptor (`top_module: tt_um_loom`) |
+| `test/` | Tiny Tapeout cocotb bench (Icarus + IHP SRAM behavioural models in `test/sram_model`), also run at gate level by the `gl_test` workflow |
+| `src/config.json`, `src/pdn_cfg.tcl`, `librelane_plugin_sram_pdn.py`, `odb_stripes.py` | LibreLane config placing and powering both SRAM macros on the SG13CMOS5L tile (from TinyTapeout/ttihp-cmos5l-sram-example) |
+| `info.yaml` | Tiny Tapeout 8×4 tile project descriptor (`top_module: tt_um_pratyush_n_loom`; `tt_um_loom` is already used by another team's project) |
 | `loom/` | Original LOOM v1 baseline extracted from `LOOM-code.zip` for reference |
 
-## The 13 RTL Blocks (`rtl/`)
+## The 13 RTL Blocks (`src/`)
 
-1. `tt_um_loom.v` — Top level, 2-FF async-assert/sync-release reset synchronizer, pad integration
+1. `tt_um_pratyush_n_loom.v` — Top level, 2-FF async-assert/sync-release reset synchronizer, pad integration
 2. `host_spi.v` — Oversampled Mode-0 SPI target (`HSCK, HCS_n, HMOSI -> HMISO`) and command decoder (`0x1L..0xB0`)
 3. `cfg_regs.v` — Per-lane configuration bank, global config (`HIRQ`, `SELRX`, `IRQ`), and 2-entry status queues in flops
 4. `imem_sram.v` — 256×16 single-port instruction SRAM wrapper (behavioural + `SYNTH_IHP_MACRO` hook)
@@ -34,5 +36,12 @@ Implementation of the **LOOM v2 architecture draft** (Tiny Tapeout 8×4 tiles, 6
 ## Running Everything
 
 ```bash
-bash /projects/asic/tb/run_all.sh
+bash tb/run_all.sh          # Python model suite + Yosys lint + CXXRTL full-chip tests
+cd test && make            # cocotb smoke tests with the IHP SRAM models (needs iverilog, cocotb)
 ```
+
+## SRAM macros
+
+Both memories are IHP macros: `RM_IHPSG13_1P_256x16_c2_bm_bist` (instruction memory) and
+`RM_IHPSG13_1P_1024x8_c2_bm_bist` (rings). Synthesis and the GDS flow instantiate the macros
+(black boxes in `src/sram_bb.v`). `tb/verify_rtl.py` defines `LOOM_BEHAV_SRAM` to swap in flop models for CXXRTL.

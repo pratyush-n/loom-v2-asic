@@ -1588,7 +1588,7 @@ class Lane:
 
 
 class Loom:
-    """Top-level LOOM v2 chip model (matches tt_um_loom)."""
+    """Top-level LOOM v2 chip model (matches tt_um_pratyush_n_loom)."""
     def __init__(self, nlanes=4, pool=RING_POOL_SIZE):
         assert nlanes in (2, 3, 4), "NLANES must be 2, 3 or 4"
         self.nlanes = nlanes

@@ -277,8 +277,9 @@ async def lockstep_uart_tx(dut):
     await lockstep(dut, sc_uart_tx)
 
 
-# Known RTL/model mismatch (22 Dec 2026): LDR X, TXBYTE takes 8 cycles in RTL (serial pull from TX
-# staging, lane_seq.v OP_LDR) but completes at once in sim/loom.py, so CS falls ~6 cycles later.
+# Known RTL/model mismatch (22 Dec 2026). LDR timing now agrees (model changed to the RTL's serial
+# pull). Still different: an instruction popped from prefetch takes effect one cycle later in RTL
+# (ir register stage) than in the model, and the first SCK edge lands later after CS falls.
 @cocotb.test(expect_fail=True)
 async def lockstep_spi_flash(dut):
     await lockstep(dut, sc_spi_flash)

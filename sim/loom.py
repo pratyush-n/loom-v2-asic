@@ -438,6 +438,7 @@ class Lane:
         self.fault_release_pending = False
         self.autobaud_wait = None
         self.autobaud_done = False
+        self.ldr = None                # serial LDR from TX FIFO in progress
 
         # Fixed-slot fetch + 2-entry prefetch state
         self.running = False
@@ -658,6 +659,7 @@ class Lane:
         self.fetch_pc = target_pc & 0xFF
         self.pf.clear()
         self.ir = None
+        self.ldr = None
         self.flushed_this_cycle = True
 
     def retire(self, next_pc, taken_branch=False):
@@ -670,6 +672,7 @@ class Lane:
         self.hunting = False
         self.autobaud_wait = None
         self.autobaud_done = False
+        self.ldr = None
         if taken_branch:
             self.branch_to(next_pc)
         else:
@@ -677,6 +680,39 @@ class Lane:
 
     def is_issue_slot(self):
         return (self.loom.cycle & 3) == ((self.idx + 1) & 3)
+
+    def _ldr_write(self, dst, xf, v):
+        if xf == 1:
+            v = min(v, 8)
+        elif xf == 2:
+            v = [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64][v & 15]
+        elif xf == 3:
+            v = max(v - 1, 0)
+        if dst == 0:
+            self.X = v
+        elif dst == 1:
+            self.Y = v
+        else:
+            self.T = v
+            self.T64 = (dst == 3)
+            self.t64cnt = 0
+
+    def _ldr_step(self):
+        """One cycle of a serial LDR pull from TX staging."""
+        q = self.ldr
+        if self.tx_staged_bits() == 0:
+            return
+        b = self.tx_pop_bit()
+        if self.c["msb_first"]:
+            q["acc"] = ((q["acc"] << 1) | b) & 0xFFFF
+        else:
+            q["acc"] |= b << q["idx"]
+        q["idx"] += 1
+        q["rem"] -= 1
+        if q["rem"] == 0:
+            self.ldr = None
+            self._ldr_write(q["dst"], q["xf"], q["acc"])
+            self.retire((self.ir_pc + 1) & 0xFF)
 
     def execute(self):
         """Frame-plane step (called once per 60 MHz cycle)."""
@@ -692,6 +728,9 @@ class Lane:
             self.eval_wait()
             return
         if self.dly is not None:
+            return
+        if self.ldr is not None:
+            self._ldr_step()
             return
         if self.autobaud_wait is not None:
             if self.autobaud_done:
@@ -775,32 +814,12 @@ class Lane:
             self.do_ctl(d)
         elif op == 9:                               # LDR
             if d["src"] in (1, 2):
-                nb = 8 if d["src"] == 1 else 16
-                # Wait until staged bytes are ready in tx_stage/txbits (avoids direct SRAM pull)
-                if self.tx_staged_bits() < nb:
-                    return
-                v = 0
-                for i in range(nb):
-                    b = self.tx_pop_bit()
-                    v = ((v << 1) | b) if c["msb_first"] else (v | (b << i))
-            else:
-                k = d["k"]
-                v = self.rxhist & ((1 << k) - 1)
-            xf = d["xf"]
-            if xf == 1:
-                v = min(v, 8)
-            elif xf == 2:
-                v = [0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64][v & 15]
-            elif xf == 3:
-                v = max(v - 1, 0)
-            if d["dst"] == 0:
-                self.X = v
-            elif d["dst"] == 1:
-                self.Y = v
-            else:
-                self.T = v
-                self.T64 = (d["dst"] == 3)
-                self.t64cnt = 0
+                # LDR from the TX FIFO pulls one bit per cycle from TX staging, starting the cycle
+                # after issue and pausing while staging is empty (matches lane_seq.v; decided
+                # 22 Dec 2026: the model follows the RTL here). Finishes in _ldr_step().
+                self.ldr = dict(rem=8 if d["src"] == 1 else 16, acc=0, idx=0, dst=d["dst"], xf=d["xf"])
+                return
+            self._ldr_write(d["dst"], d["xf"], self.rxhist & ((1 << d["k"]) - 1))
             self.retire(nxt)
         elif op == 10:                              # JRX (page-local 64-word page)
             nib = (self.lastbyte >> 4) & 15 if d["hi"] else self.lastbyte & 15
@@ -1720,6 +1739,7 @@ class Loom:
         l.dly = None
         l.waiting = None
         l.autobaud_wait = None
+        l.ldr = None
 
     def run_mask(self, mask, pcs):
         """0x4m RUN: mask=0 stops all lanes; else starts each lane in mask with PC from pcs."""

@@ -86,7 +86,18 @@ module lane_timing (
 
     // Start-edge latch hit when arming a W field
     wire latch_hit = arm_wait_start && latch_valid && (latch_age <= edge_latch);
-    wire [15:0] latch_phi = {sph, 12'd0} + (({12'd0, latch_age} / ({8'd0, div} + 16'd1)) * incr);
+    // latch_age <= 15, so floor(latch_age / (div+1)) is 0 whenever div >= 15 and
+    // otherwise a 4-bit by 4-bit divide. Writing it narrow keeps synthesis from
+    // building a 16-bit divider and 16x16 multiplier per lane (the old form set
+    // the chip's critical path and cost a lot of area).
+    wire        lat_div_big = (div[7:4] != 4'd0) || (div[3:0] == 4'hF);
+    wire [3:0]  lat_den     = div[3:0] + 4'd1;
+    wire [3:0]  lat_q       = lat_div_big ? 4'd0 : (latch_age / lat_den);
+    wire [15:0] lat_mul     = (lat_q[0] ? incr        : 16'd0)
+                            + (lat_q[1] ? {incr[14:0], 1'b0}  : 16'd0)
+                            + (lat_q[2] ? {incr[13:0], 2'b0}  : 16'd0)
+                            + (lat_q[3] ? {incr[12:0], 3'b0}  : 16'd0);
+    wire [15:0] latch_phi   = {sph, 12'd0} + lat_mul;
 
     wire do_start = q & (wait_start_q | (arm_wait_start & ~latch_hit));
     wire edge_ok  = q & ~held & ~wait_start_q & ~arm_wait_start;

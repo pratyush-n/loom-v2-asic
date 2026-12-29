@@ -36,6 +36,8 @@
   "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": true,
   "//": "pdngen checks the SRAM's power connections before ExtendPowerStripes makes them, so errors are expected at this stage.",
   "ERROR_ON_PDN_VIOLATIONS": 0,
+  "//": "Detailed routing: the 29 Dec run plateaued at ~2000 violations (mostly Metal4 shorts) from iteration 4 on, and 64 iterations ran past the 6 h job limit. Cap the iterations so the run finishes and uploads its DRC report. Raise again once the shorts are fixed.",
+  "DRT_OPT_ITERS": 8,
   "//": "Magic DRC flags many errors inside the SRAM macro (seen in the SG13G2 SRAM projects).",
   "//": "The Tiny Tapeout precheck runs the full KLayout DRC deck on the final GDS instead.",
   "RUN_MAGIC_DRC": 0,

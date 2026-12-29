@@ -581,7 +581,8 @@ def test_v2_listener():
     report("v2 Listener auto-baud divider error (24..65535 cyc/bit)", max_err <= 0.002,
            f"max_err={max_err*100:.4f}% at T={worst_t} (limit 0.2000%)")
 
-    # B. Glitch filter + timestamp capture + exact edge count + LIN sync-mode CTL AUTOBAUD
+    # B. Glitch filter + min-pulse / sync-span stats + LIN sync-mode CTL AUTOBAUD
+    #    (slim listener, 29 Dec 2026: no edge count, no capture ring records)
     # Lane 0 runs a LIN-style responder: arms listener ch0, waits for sync edges, runs CTL AUTOBAUD, then receives UART!
     prog_src = """
     lin:    CTL  LISTEN 0, START, CLR
@@ -634,18 +635,20 @@ def test_v2_listener():
     learned_cpb = (loom.lanes[0].c["div"] + 1) * 65536.0 / (loom.lanes[0].c["inc"] or 65536)
     caps = loom.host_decode_capture()
     rx = loom.host_read(0)
-    # 0x55 has 10 bit transitions: 1->0 (start), 0->1, 1->0, ... total 10 edges (glitch rejected!)
+    # 0x55 has 10 bit transitions; the 2-cycle glitch must be rejected, so every interval is one
+    # bit (min_high == min_low == 320) and the first 8 intervals span exactly 8 bits.
     ok = (
         rx == bytes([0xA7])
         and abs(learned_cpb - target_cpb) / target_cpb < 0.005
-        and ch0.edge_count == 10
         and ch0.min_high == target_cpb
         and ch0.min_low == target_cpb
-        and len(caps) == 10
-        and all(e["glitch"] == 3 for e in caps)
+        and ch0.sync_edges == 8
+        and ch0.sync_span == 8 * target_cpb
+        and len(caps) == 0
     )
-    report("v2 Listener (glitch filter G=3, capture ring, LIN CTL AUTOBAUD)", ok,
-           f"rx={rx.hex()} learned_cpb={learned_cpb:.2f} (exp {target_cpb}) edges={ch0.edge_count} caps={len(caps)}")
+    report("v2 Listener (glitch filter G=3, min-pulse stats, LIN CTL AUTOBAUD)", ok,
+           f"rx={rx.hex()} learned_cpb={learned_cpb:.2f} (exp {target_cpb}) "
+           f"span={ch0.sync_span}/{ch0.sync_edges} caps={len(caps)}")
 
 
 # ==================================================================
@@ -771,7 +774,7 @@ def test_v2_non_interference(trials=50):
 
         if random_others:
             # Generate random valid programs in IMEM pages 1..3 for lanes 1..3 (loaded while all lanes halted!)
-            for li in (1, 2, 3):
+            for li in range(1, loom.nlanes):
                 base = 64 * li
                 rprog = []
                 for k in range(24):
@@ -792,10 +795,10 @@ def test_v2_non_interference(trials=50):
                         rprog.append(f"LD X, {rng.randint(0, 10)}")
                 rw, _, _ = assemble("\n".join(rprog), origin=base)
                 loom.load(rw, base=base)
-                # Lanes 1..3 use internal-only or separate pins P9..P11
+                # Other lanes use separate pins P9..P11
                 loom.lanes[li].cfg(tx_pin=8 + li, tx_mode="PP", idle=1, inc=inc_for(rng.randint(4, 24)))
             loom.start(0, labels["utx"])
-            for li in (1, 2, 3):
+            for li in range(1, loom.nlanes):
                 loom.start(li, 64 * li)
         else:
             loom.start(0, labels["utx"])

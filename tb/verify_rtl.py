@@ -13,7 +13,7 @@ LOOM v2 RTL Verification Suite (Yosys Lint + Latch Check + CXXRTL Cycle-Accurate
    - Full UART 8E1 TX/RX running on real RTL through 0x5L STREAM & 0x6r SELRX
    - On-chip loopback (lane 1 -> V1 -> lane 2, zero external pins driven)
    - Runtime ROUTE & ROUTEERR (unowned pin drive dropped, sticky flag in 0x7x STATUS)
-   - Listener 0x9c LISTEN + 0xA0 STATS (glitch filter G=3, exact edge count, min/max interval)
+   - Listener 0x9c LISTEN + 0xA0 STATS (glitch filter G=3, min high/low interval)
    - Non-interference determinism on real RTL: lane 0 pin trace identical with/without random
      programs running concurrently on lanes 1..3!
 """
@@ -442,7 +442,8 @@ def run_rtl_tests(so_file):
           p0_seen_driven and (not p5_ever_driven) and routeerr_flag,
           f"p0_oe={p0_seen_driven} p5_oe={p5_ever_driven} stat_word=0x{stat_word:04X}")
 
-    # 5. Listener ("ear") on real RTL: glitch filter G=3 + exact edge_count + min/max interval via 0xA0 STATS
+    # 5. Listener ("ear") on real RTL: glitch filter G=3 + min interval stats via 0xA0 STATS.
+    #    Slim listener (29 Dec 2026): edge_count and max_interval were cut and read back as 0.
     chip.reset()
     # Configure listener ch0: tap=P15 (15), en=1, clear=1 (0xC0 | 15 = 0xCF), glitch=3, presc=0 (0x03)
     chip.cmd_listen(0, 0xCF, 0x03, 0x88)
@@ -461,9 +462,9 @@ def run_rtl_tests(so_file):
     min_hi = stats[2] | (stats[3] << 8)
     min_lo = stats[4] | (stats[5] << 8)
     max_iv = stats[6] | (stats[7] << 8)
-    check("Listener ('ear') glitch filter G=3 + exact statistics via 0xA0 STATS",
-          ecnt == 4 and min_lo == 40 and min_hi == 60 and max_iv == 60,
-          f"edges={ecnt} (exp 4) min_lo={min_lo} (exp 40) min_hi={min_hi} (exp 60) max={max_iv}")
+    check("Listener ('ear') glitch filter G=3 + min-pulse statistics via 0xA0 STATS",
+          ecnt == 0 and min_lo == 40 and min_hi == 60 and max_iv == 0,
+          f"min_lo={min_lo} (exp 40) min_hi={min_hi} (exp 60) cut fields edges={ecnt} max={max_iv} (exp 0)")
 
     # 6. Non-interference determinism test on REAL RTL (tt_um_pratyush_n_loom)!
     def run_rtl_det(enable_neighbors):

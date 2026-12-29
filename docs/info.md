@@ -4,10 +4,10 @@ This file is used to generate the Tiny Tapeout datasheet.
 
 ## How it works
 
-LOOM v2 is a programmable protocol engine: four deterministic lanes, each a small frame sequencer
+LOOM v2 is a programmable protocol engine: three deterministic lanes, each a small frame sequencer
 (16-bit ISA, shared 256x16 instruction SRAM) driving a symbol plane (NCO bit timing, CRC, bit
 stuffing, NRZI, history matcher). A runtime route table maps lane roles onto pins P0..P19, a
-1024x8 SRAM holds the TX/RX rings and listener capture, and a 2-channel listener measures edges and
+1024x8 SRAM holds the TX/RX rings, and a 1-channel listener measures pulse widths and
 learns baud rates. A host (RP2350) loads programs and streams data over a mode-0 SPI port
 (HSCK, HCS_n, HMOSI, HMISO). New protocols are firmware, not new hardware.
 

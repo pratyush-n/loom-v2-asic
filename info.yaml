@@ -3,7 +3,7 @@ project:
   title:        "LOOM v2 Programmable Protocol Engine"
   author:       "LOOM team (pratyush-n, adityasrivasishta)"
   discord:      ""
-  description:  "4-lane deterministic programmable protocol engine with 256x16 IMEM, 1024x8 ring SRAM, runtime route table, and 2-channel edge listener"
+  description:  "3-lane deterministic programmable protocol engine with 256x16 IMEM, 1024x8 ring SRAM, runtime route table, and auto-baud listener"
   language:     "Verilog"
   clock_hz:     60000000
   tiles:        "8x4"

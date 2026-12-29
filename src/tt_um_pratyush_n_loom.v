@@ -5,7 +5,7 @@
 `include "loom_defs.vh"
 
 module tt_um_pratyush_n_loom #(
-    parameter NLANES            = 4,
+    parameter NLANES            = 3,
     parameter ENABLE_LISTENER   = 1,
     parameter ENABLE_RING_CHAIN = 1
 ) (

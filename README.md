@@ -7,7 +7,7 @@ Implementation of the **LOOM v2 architecture draft** (Tiny Tapeout 8×4 tiles, 6
 | Path | Description |
 | --- | --- |
 | `sim/isa.py` | LOOM v2 16-bit ISA, 8-bit PC, widened `JMP`, page-checked `JRX`, `ROUTE` (`0xB`), `CTL AUTOBAUD` & `CTL LISTEN`, `RXU MATCH` removed |
-| `sim/loom.py` | Cycle-accurate Python reference model (256×16 IMEM, fixed-slot fetch + 2-entry prefetch, 1024×8 ring SRAM + 10-req bounded RR arbiter + 2-byte staging + sticky `OVERRUN`, 2-entry status queues, general fault vector, route table with `V0..V3` & pin-owner checks, 2-channel listener with glitch filter & 16-cycle auto-baud divider) |
+| `sim/loom.py` | Cycle-accurate Python reference model (256×16 IMEM, fixed-slot fetch + 2-entry prefetch, 1024×8 ring SRAM + 10-req bounded RR arbiter + 2-byte staging + sticky `OVERRUN`, 2-entry status queues, general fault vector, route table with `V0..V3` & pin-owner checks, 1-channel listener with glitch filter & 16-cycle auto-baud divider) |
 | `sim/test_v2.py` | 27-test Python verification suite covering all protocols (UART up to 3 Mbaud, SPI 15 MHz, I²C with stretching & NACK, CAN 2.0A arb/retry/fault vector, USB LS, WS2812B, QSPI 15 MHz, SENT, DMX512, PS/2, SWD worked program, JTAG pin finder, on-chip loopback `V1`, ring chaining bridge, listener/auto-baud, fault vector, `ROUTEERR`, `OVERRUN`, and 50-trial non-interference determinism) |
 | `programs/` | Protocol assembly programs including `swd.loom`, `jtag_finder.loom`, and updated `can.loom` |
 | `src/` | All 13 synthesizable Verilog-2001 RTL blocks + `loom_defs.vh` (every flop async-assert/sync-release reset, zero latches, parameterized `NLANES = 2/3/4`, `ENABLE_LISTENER`, `ENABLE_RING_CHAIN`) |
@@ -31,7 +31,7 @@ Implementation of the **LOOM v2 architecture draft** (Tiny Tapeout 8×4 tiles, 6
 10. `lane_match.v` — 16-bit history matcher (`WAIT MATCH`), `PINMATCH`, echo compare (`ARBLOST`, `BITERR`)
 11. `ring_sram.v` — 1024×8 single-port ring SRAM wrapper, 10 ring controllers, 10-req bounded round-robin arbiter, 2-byte staging buffers, optional ring chaining
 12. `route_table.v` — Route table ("synapses"), 20×3-bit pin owners, 2-FF input synchronizers, internal links `V0..V3`, registered pads & optional P8 `HIRQ`
-13. `listener.v` — 2-channel listener ("ear"), glitch filters (`G=0..15`), shared prescaler, 4-entry capture queue, exact statistics, shared 16-cycle auto-baud divider
+13. `listener.v` — 1-channel listener ("ear"), glitch filter (`G=0..15`), prescaler, min-pulse and sync-span statistics, 16-cycle auto-baud divider
 
 ## Running Everything
 

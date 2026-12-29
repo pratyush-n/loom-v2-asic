@@ -228,19 +228,24 @@ class ListenerChannel:
 
 class Listener:
     """
-    Add-on 2: 2-channel listener ('ear') with glitch filter, shared prescaler,
-    4-entry event queue -> capture ring 8, exact statistics, and shared 16-cycle auto-baud divider.
+    Add-on 2: listener ('ear'), slim version (29 Dec 2026): ONE channel with glitch filter,
+    prescaler, min_high/min_low/sync-span statistics and the 16-cycle auto-baud divider.
+    Channel 1, the event queue / capture ring 8 records, edge_count and max_interval were cut
+    to fit the 8x4 tile. Every channel number aliases the one channel (self.ch[0] is self.ch[1]).
+    Auto-baud: request registered, T/M setup next cycle, then 16 divider steps (AB_LATENCY cycles
+    busy); div/inc are written back one cycle after busy drops, 18 cycles after the request.
     """
+    AB_LATENCY = 17
     PRESC_DIVS = (1, 16, 256, 4096)
 
     def __init__(self, loom):
         self.loom = loom
-        self.ch = [ListenerChannel(0), ListenerChannel(1)]
+        ch0 = ListenerChannel(0)
+        self.ch = [ch0, ch0]
         self.reset()
 
     def reset(self):
-        for c in self.ch:
-            c.reset()
+        self.ch[0].reset()
         self.presc_sel = 0          # 0=1, 1=16, 2=256, 3=4096
         self.presc_cnt = 0
         self.ev_q = deque()         # 4-entry queue of 3-byte tuples
@@ -248,6 +253,7 @@ class Listener:
         self.queue_ovf = False
         # Shared 16-cycle auto-baud divider state
         self.div_busy = False
+        self.div_wb = None
         self.div_rem = 0
         self.div_lane = 0
         self.div_prof = 0
@@ -276,7 +282,7 @@ class Listener:
             t_total = shortest * scale
             d, inc = compute_autobaud(t_total, m_bits=1)
         self.div_busy = True
-        self.div_rem = 16
+        self.div_rem = self.AB_LATENCY
         self.div_lane = lane_idx
         self.div_prof = prof & 1
         self.div_res_div = d
@@ -284,7 +290,7 @@ class Listener:
         return True
 
     def has_pending_byte(self):
-        return bool(self.tx_bytes) or bool(self.ev_q)
+        return False
 
     def pop_capture_byte(self):
         if not self.tx_bytes and self.ev_q:
@@ -300,22 +306,30 @@ class Listener:
         tick = (self.presc_cnt == 0)
         self.presc_cnt = (div - 1) if tick else (self.presc_cnt - 1)
 
-        # 2. Shared 16-cycle auto-baud divider
+        # 2. Shared 16-cycle auto-baud divider. Busy for AB_LATENCY cycles (request register,
+        #    T/M setup, 16 divider steps); the profile write-back lands one cycle after busy drops
+        #    (RTL: ab_done is registered, then cfg_regs writes div/inc).
+        wb = self.div_wb
+        self.div_wb = None
         if self.div_busy:
             self.div_rem -= 1
             if self.div_rem <= 0:
                 self.div_busy = False
-                lane = self.loom.lanes[self.div_lane]
-                if self.div_prof == 0:
-                    lane.c["div"] = self.div_res_div
-                    lane.c["inc"] = self.div_res_inc
-                else:
-                    lane.c["divb"] = self.div_res_div
-                    lane.c["incb"] = self.div_res_inc
-                lane.autobaud_done = True
+                # Latched like the RTL's ab_done_* registers, so a new request can start now
+                self.div_wb = (self.div_lane, self.div_prof, self.div_res_div, self.div_res_inc)
+        if wb:
+            wl, wp, wd, wi = wb
+            lane = self.loom.lanes[wl]
+            if wp == 0:
+                lane.c["div"] = wd
+                lane.c["inc"] = wi
+            else:
+                lane.c["divb"] = wd
+                lane.c["incb"] = wi
+            lane.autobaud_done = True
 
         # 3. Per-channel tap -> glitch filter -> interval/stats/event queue
-        for c in self.ch:
+        for c in self.ch[:1]:
             if not c.en or c.tap >= NSRCS:
                 continue
             val = src_now[c.tap]
@@ -346,8 +360,6 @@ class Listener:
                     c.sat = 1
 
             if edge:
-                # Formal property #8: edge_count goes up by exactly 1 per accepted edge
-                c.edge_count = (c.edge_count + 1) & 0xFFFF
                 ivl = c.interval
                 sat = c.sat
                 if c.seen_first:
@@ -357,22 +369,12 @@ class Listener:
                     else:
                         if ivl < c.min_low:
                             c.min_low = ivl
-                    if ivl > c.max_interval:
-                        c.max_interval = ivl
                     if c.sync_edges < c.sync_k:
                         c.sync_span += ivl
                         c.sync_edges += 1
                         if c.sync_edges >= c.sync_k:
                             c.sync_done = True
                 c.seen_first = True
-                # Build 3-byte event record
-                b0 = ivl & 0xFF
-                b1 = (ivl >> 8) & 0xFF
-                b2 = ((sat & 1) << 7) | ((c.filt_level & 1) << 6) | ((c.idx & 1) << 5) | ((c.glitch & 0xF) << 1) | (1 if self.queue_ovf else 0)
-                if len(self.ev_q) < 4:
-                    self.ev_q.append((b0, b1, b2))
-                else:
-                    self.queue_ovf = True
                 c.interval = 0
                 c.sat = 0
 
@@ -438,6 +440,7 @@ class Lane:
         self.fault_release_pending = False
         self.autobaud_wait = None
         self.autobaud_done = False
+        self.autobaud_issued = False
         self.ldr = None                # serial LDR from TX FIFO in progress
 
         # Fixed-slot fetch + 2-entry prefetch state
@@ -672,6 +675,7 @@ class Lane:
         self.hunting = False
         self.autobaud_wait = None
         self.autobaud_done = False
+        self.autobaud_issued = False
         self.ldr = None
         if taken_branch:
             self.branch_to(next_pc)
@@ -735,10 +739,10 @@ class Lane:
         if self.autobaud_wait is not None:
             if self.autobaud_done:
                 self.retire((self.ir_pc + 1) & 0xFF)
-            else:
+            elif not self.autobaud_issued and not self.loom.listener.div_busy:
+                # Issue once, like the RTL's ab_wait_issued; then wait for this lane's write-back
                 ch, prof, mode, m_val = self.autobaud_wait
-                if not self.loom.listener.div_busy:
-                    self.loom.listener.start_autobaud(self.idx, ch, prof, mode, m_val)
+                self.autobaud_issued = self.loom.listener.start_autobaud(self.idx, ch, prof, mode, m_val)
             return
 
         # Need a new instruction (or stalled on LDR waiting for TX data)
@@ -924,8 +928,9 @@ class Lane:
             m_val = (arg >> 3) & 0xF
             self.autobaud_wait = (ch, prof, mode, m_val)
             self.autobaud_done = False
+            self.autobaud_issued = False
             if not self.loom.listener.div_busy:
-                self.loom.listener.start_autobaud(self.idx, ch, prof, mode, m_val)
+                self.autobaud_issued = self.loom.listener.start_autobaud(self.idx, ch, prof, mode, m_val)
             return
         elif sub == "LISTEN":
             ch = arg & 1
@@ -1608,7 +1613,7 @@ class Lane:
 
 class Loom:
     """Top-level LOOM v2 chip model (matches tt_um_pratyush_n_loom)."""
-    def __init__(self, nlanes=4, pool=RING_POOL_SIZE):
+    def __init__(self, nlanes=3, pool=RING_POOL_SIZE):
         assert nlanes in (2, 3, 4), "NLANES must be 2, 3 or 4"
         self.nlanes = nlanes
         self.pool = pool

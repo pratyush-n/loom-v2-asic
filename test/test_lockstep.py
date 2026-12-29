@@ -96,7 +96,54 @@ def sc_i2c_eeprom(khz=400, stretch=0):
                 cycles=int(cpb * 75) + 8 * stretch)
 
 
-SCENARIOS = [sc_uart_tx, sc_spi_flash, sc_i2c_eeprom]
+class Waveform(bfm.BFM):
+    """Drives one input pin from a list of (cycle, level) steps."""
+    def __init__(self, pin, wave):
+        super().__init__()
+        self.pin, self.wave = pin, list(wave)
+
+    def step(self, pins, cyc):
+        while self.wave and self.wave[0][0] <= cyc:
+            self.pp(self.pin, self.wave.pop(0)[1])
+
+
+def lin_wave(pin=15, cpb=320, t0=200):
+    """2-cycle glitch (G=3 must reject it), then a 0x55 sync byte at cpb cycles/bit."""
+    w = [(0, 1), (40, 0), (42, 1)]
+    t = t0
+    for b in [0, 1, 0, 1, 0, 1, 0, 1, 0, 1]:
+        w.append((t, b))
+        t += cpb
+    return Waveform(pin, w)
+
+
+def sc_autobaud(cpb=320, mode="SYNC", mbits=8):
+    """LIN-style sync-mode CTL AUTOBAUD: compares lane 0's profile-A div/inc on every cycle, which
+    pins down the listener statistics, the auto-baud arithmetic and its write-back latency."""
+    words, _, lab = assemble("""
+    lin:    CTL  LISTEN 0, START, CLR
+            WAIT PINLO P15
+            DLY  25
+            CTL  AUTOBAUD 0, %s, A, %d
+            CTL  LISTEN 0, STOP
+            HALT
+    """ % (mode, mbits))
+    m = Loom()
+    m.load(words)
+    m.lanes[0].cfg(claim_owners=False, rx_pin=15, msb_first=0, inc=inc_for(128), ps=8, sync_edge="fall")
+    m.listener.ch[0].configure(tap=15, glitch=3, sync_k=8, sync_m=8)
+    def rtl_probe(top):
+        return (int(top.u_cfg_regs.r_div_a[0].value), int(top.u_cfg_regs.r_inc_a[0].value),
+                int(top.ab_busy.value))
+    def model_probe(mm):
+        return (mm.lanes[0].c["div"], mm.lanes[0].c["inc"], int(mm.listener.div_busy))
+    return dict(name=f"Auto-baud {mode} M={mbits} @ {cpb} cycles/bit", model=m, words=words, tx={},
+                listen=[0x0F, 0x03, 0x88], run=(0x1, [lab["lin"]]),
+                peers=lambda: [lin_wave(15, cpb)], cycles=200 + max(11 * cpb, 25 * 128) + 400,
+                probe=(rtl_probe, model_probe))
+
+
+SCENARIOS = [sc_uart_tx, sc_spi_flash, sc_i2c_eeprom, sc_autobaud]
 
 
 # ---------------------------------------------------------------- RTL side
@@ -157,6 +204,8 @@ async def rtl_setup(dut, sc):
             await host.xfer([0x10 | lane, 0x00] + list(cfg))
     owners = [o if o != OWNER_NONE else 7 for o in m.pin_owner]
     await host.xfer([0x80] + owners)
+    if sc.get("listen"):
+        await host.xfer([0x90] + list(sc["listen"]))  # 0x9c LISTEN bytes 0..2
     await host.xfer([0x60 | 9])                    # SELRX -> spare ring while streaming
     for lane, data in sc["tx"].items():
         await host.xfer([0x50 | lane] + list(data), half=6)
@@ -192,6 +241,8 @@ async def rtl_run(dut, sc, host):
         for b in peers:
             b.step(res, cyc)
         trace.append((drv, res))
+        if sc.get("probe"):
+            sc.setdefault("rtl_probe", []).append(sc["probe"][0](top))
         if os.environ.get("LOOM_DEBUG"):
             sq = top.gen_lanes[0].u_seq
             sc.setdefault("rtl_ir", []).append((int(sq.ir_valid.value), int(sq.ir_pc.value)))
@@ -231,6 +282,8 @@ def model_run(sc, start_slot, delay=None, adv=None, scen=None):
             m.run_mask(mask, pcs)
         w.step()
         trace.append((model_drives(m), list(w.resolved)))
+        if sc.get("probe"):
+            sc.setdefault("model_probe", []).append(sc["probe"][1](m))
         l0 = m.lanes[0]
         sc.setdefault("model_ir", []).append((int(l0.ir is not None), l0.ir_pc))
     return trace
@@ -266,6 +319,16 @@ async def lockstep(dut, scen):
             dut._log.info(f"{name} first pin changes: {ch[:12]} (cycle0 {t[0][0][9]})")
         dut._log.info(f"rtl   ir (valid,pc) per cycle: {sc.get('rtl_ir', [])[:32]}")
         dut._log.info(f"model ir (valid,pc) per cycle: {sc.get('model_ir', [])[:32]}")
+    if sc.get("probe"):
+        rp, mp = sc["rtl_probe"], sc["model_probe"]
+        j = next((k for k, (a, b) in enumerate(zip(rp, mp)) if a != b), None)
+        ch_r = [(k, rp[k]) for k in range(1, len(rp)) if rp[k] != rp[k - 1]]
+        ch_m = [(k, mp[k]) for k in range(1, len(mp)) if mp[k] != mp[k - 1]]
+        dut._log.info(f"{sc['name']}: probe changes rtl={ch_r} model={ch_m}")
+        assert ch_r, "probe never changed: scenario did not exercise anything"
+        assert j is None, f"{sc['name']}: probe mismatch at cycle {j}: rtl={rp[j]} model={mp[j]}"
+        assert i is None, f"{sc['name']}: first pin mismatch at cycle {i}: {diff}"
+        return
     toggles = sum(1 for k in range(1, len(rt)) if rt[k][0] != rt[k - 1][0])
     dut._log.info(f"{sc['name']}: {len(rt)} cycles, {toggles} RTL pin changes, slot={slot}")
     assert toggles > 0, "no pin activity: scenario did not exercise anything"
@@ -290,3 +353,18 @@ async def lockstep_spi_flash(dut):
 @cocotb.test(expect_fail=True)
 async def lockstep_i2c_eeprom(dut):
     await lockstep(dut, sc_i2c_eeprom)
+
+
+@cocotb.test()
+async def lockstep_autobaud(dut):
+    await lockstep(dut, sc_autobaud)
+
+
+@cocotb.test()
+async def lockstep_autobaud_short(dut):
+    await lockstep(dut, lambda: sc_autobaud(cpb=97, mode="SHORT", mbits=0))
+
+
+@cocotb.test()
+async def lockstep_autobaud_m5(dut):
+    await lockstep(dut, lambda: sc_autobaud(cpb=150, mode="SYNC", mbits=5))

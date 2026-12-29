@@ -18,6 +18,10 @@ jobs:
         with:
           pdk: ihp-sg13cmos5l # or ihp-sg13g2
 
+      - name: Routing DRC summary (runs even if the build fails)
+        if: always()
+        run: python3 .github/scripts/drc_summary.py runs/wokwi
+
   precheck:
     needs: gds
     runs-on: ubuntu-24.04

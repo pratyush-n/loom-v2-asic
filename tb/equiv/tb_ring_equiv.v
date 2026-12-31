@@ -87,8 +87,8 @@ module tb_ring_equiv;
 
     initial begin
         seed = SEED; errors = 0;
-        for (j = 0; j < 1024; j = j + 1) begin
-            dut.u_ring_sram.mem[j]  = j[7:0] ^ 8'h5A;
+        for (j = 0; j < 128; j = j + 1) begin
+            dut.u_ring_mem.mem[j]  = j[7:0] ^ 8'h5A;
             ref_.u_ring_sram.mem[j] = j[7:0] ^ 8'h5A;
         end
         {ring_cfg_we, ring_cfg_idx, ring_cfg_base, ring_cfg_size, ring_reset_ptrs} = 0;

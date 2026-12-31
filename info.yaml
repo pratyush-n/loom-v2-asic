@@ -1,9 +1,9 @@
-# Tiny Tapeout project information (LOOM v2, 8x4 tiles, 60 MHz, IHP SG13CMOS5L)
+# Tiny Tapeout project information (LOOM v2, 8x4 tiles, 50 MHz, IHP SG13CMOS5L)
 project:
   title:        "LOOM v2 Programmable Protocol Engine"
   author:       "LOOM team (pratyush-n, adityasrivasishta)"
   discord:      ""
-  description:  "3-lane deterministic programmable protocol engine with 256x16 IMEM, 1024x8 ring SRAM, runtime route table, and auto-baud listener"
+  description:  "3-lane deterministic programmable protocol engine with 256x16 IMEM, 128-byte ring memory, runtime route table, and auto-baud listener"
   language:     "Verilog"
   clock_hz:     50000000
   tiles:        "8x4"

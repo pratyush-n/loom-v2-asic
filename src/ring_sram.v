@@ -1,11 +1,17 @@
-// Block 11: LOOM v2 Ring SRAM Wrapper (1024 x 8 single port), 10-Requester Bounded
+// Block 11: LOOM v2 Ring Memory (128 x 8 flops, single port), 10-Requester Bounded
 // Round-Robin Arbiter (worst wait = 10 cycles), 10 Ring Controllers, and Per-Lane
 // 2-Byte Staging Buffers (TX & RX). Optional ring chaining (ENABLE_RING_CHAIN).
-// Every flop is reset (async assert, sync release); SRAM contents are not reset. Zero latches.
+// Every flop is reset (async assert, sync release); ring memory contents are not reset. Zero latches.
 `timescale 1ns/1ps
 `include "loom_defs.vh"
 
-module sram_1024x8 (
+// Ring buffer memory: 128 x 8 flip-flops (31 Dec 2026). Replaces the IHP 1024x8 SRAM macro, whose
+// placement next to the 256x16 left routing shorts that four GDS runs could not clear. Same port timing
+// as the macro: one access per cycle, write when ce & we, read data registered one cycle after ce & ~we.
+// Only the low RING_AW address bits are used, so ring addresses wrap modulo the pool size.
+module ring_mem #(
+    parameter RING_AW = 7
+) (
     input  wire       clk,
     input  wire       ce,
     input  wire       we,
@@ -13,45 +19,22 @@ module sram_1024x8 (
     input  wire [7:0] wdata,
     output reg  [7:0] rdata
 );
-`ifdef LOOM_BEHAV_SRAM
-    reg [7:0] mem [0:1023];
+    reg [7:0] mem [0:(1<<RING_AW)-1];
 
     always @(posedge clk) begin
         if (ce) begin
             if (we)
-                mem[addr] <= wdata;
+                mem[addr[RING_AW-1:0]] <= wdata;
             else
-                rdata <= mem[addr];
+                rdata <= mem[addr[RING_AW-1:0]];
         end
     end
-`else
-    wire [7:0] macro_dout;
-    RM_IHPSG13_1P_1024x8_c2_bm_bist u_sram_1024x8 (
-        .A_CLK      (clk),
-        .A_MEN      (ce),
-        .A_WEN      (we),
-        .A_REN      (ce & ~we),
-        .A_ADDR     (addr),
-        .A_DIN      (wdata),
-        .A_DLY      (1'b1),
-        .A_DOUT     (macro_dout),
-        .A_BM       (8'hFF),
-        .A_BIST_CLK (1'b0),
-        .A_BIST_EN  (1'b0),
-        .A_BIST_MEN (1'b0),
-        .A_BIST_WEN (1'b0),
-        .A_BIST_REN (1'b0),
-        .A_BIST_ADDR(10'd0),
-        .A_BIST_DIN (8'd0),
-        .A_BIST_BM  (8'd0)
-    );
-    always @* rdata = macro_dout;
-`endif
 endmodule
 
 module ring_sram #(
     parameter NLANES            = 4,
-    parameter ENABLE_RING_CHAIN = 1
+    parameter ENABLE_RING_CHAIN = 1,
+    parameter RING_AW           = 7      // ring pool = 2^RING_AW bytes (128)
 ) (
     input  wire                    clk,
     input  wire                    rst_n,
@@ -123,6 +106,7 @@ module ring_sram #(
     // Checked cycle-for-cycle against the original by tb/equiv (random differential sim).
     // ------------------------------------------------------------------------------------------
     localparam NR = 10;
+    localparam [10:0] RING_PER = (11'd1 << RING_AW) >> 3;   // default bytes per lane ring
 
     // Per-ring descriptors
     reg [9:0]  r_base   [0:NR-1];
@@ -282,7 +266,7 @@ module ring_sram #(
         sram_wdata = g_cap ? cap_push_data : (g_htx ? host_tx_data : rx_s0[grant_id[1:0]]);
     end
 
-    sram_1024x8 u_ring_sram (
+    ring_mem #(.RING_AW(RING_AW)) u_ring_mem (
         .clk   (clk),
         .ce    (sram_ce),
         .we    (sram_we),
@@ -309,14 +293,11 @@ module ring_sram #(
             host_peek_valid <= 1'b0;
             host_peek_data  <= 8'd0;
             rx_ovf_pulse    <= {NLANES{1'b0}};
-            // Default partition after reset: 8 lane rings x 96 B + capture 256 B + spare 0 B
+            // Default partition after reset: 8 lane rings x (pool / 8) B, capture and spare rings empty
             for (i = 0; i < NR; i = i + 1) begin
                 if (i < 8) begin
-                    r_base[i] <= i * 10'd96;
-                    r_size[i] <= 11'd96;
-                end else if (i == 8) begin
-                    r_base[i] <= 10'd768;
-                    r_size[i] <= 11'd256;
+                    r_base[i] <= i * RING_PER;
+                    r_size[i] <= RING_PER;
                 end else begin
                     r_base[i] <= 10'd0;
                     r_size[i] <= 11'd0;

@@ -4,7 +4,7 @@ LOOM v2 cycle-accurate reference model (one step() = one 60 MHz clock).
 Implements the LOOM v2 architecture draft:
   1. 256 x 16 single-port instruction SRAM, 8-bit PC, fixed-slot fetch (lane i reads on cycle i mod 4)
      with 1-cycle registered read and 2-entry prefetch buffer; 1 control op every 4 cycles per lane.
-  2. 1024 x 8 single-port ring SRAM holding up to 10 rings (4 TX, 4 RX, capture ring 8, spare ring 9),
+  2. 128 x 8 single-port ring memory (flops) holding up to 10 rings (4 TX, 4 RX, capture ring 8, spare ring 9),
      10-requester bounded round-robin arbiter (worst wait 10 cycles), 2-byte staging buffers per lane
      per direction, sticky OVERRUN flag, and per-lane 2-entry status queues in flops ({status16, rx_pos}).
   3. LOOM-lite cuts: no CRC cascade (1..16-bit per lane), no RXU MATCH lookahead, no DDR clock,
@@ -32,7 +32,7 @@ NPINS = 20
 NVIRTS = 4
 NSRCS = NPINS + NVIRTS        # 0..19 = P0..P19, 20..23 = V0..V3
 OWNER_NONE = 7
-RING_POOL_SIZE = 1024
+RING_POOL_SIZE = 128   # 128 x 8 flop ring memory (31 Dec 2026: was the 1024x8 SRAM macro)
 NRINGS = 10                   # 0..3 lane TX, 4..7 lane RX, 8 capture, 9 spare
 CAPTURE_RING = 8
 SPARE_RING = 9
@@ -77,7 +77,7 @@ DEFAULT_CFG = dict(
 
 
 class RingDesc:
-    """Descriptor for one ring partitioned inside the 1024 x 8 SRAM macro."""
+    """Descriptor for one ring partitioned inside the 128 x 8 ring memory."""
     def __init__(self, base=0, size=0):
         self.base = base
         self.size = size
@@ -1630,8 +1630,9 @@ class Loom:
         self.hirq_en = False
         self.selrx = 0
         self.rings = [RingDesc(0, 0) for _ in range(NRINGS)]
-        # Default equal partition: 8 lane rings x 96 B + capture 256 B + spare 0 B = 1024 B
-        self._apply_ring_sizes([96, 96, 96, 96, 96, 96, 96, 96, 256, 0])
+        # Default equal partition: 8 lane rings x (pool / 8) B, capture and spare rings empty
+        per = self.pool // 8
+        self._apply_ring_sizes([per] * 8 + [0, 0])
         for l in self.lanes:
             l.reset_state()
         self.listener.reset()
@@ -1691,7 +1692,7 @@ class Loom:
 
     def set_rings(self, sizes):
         """
-        0x30 RING: partition the 1024 B pool.
+        0x30 RING: partition the ring pool (RING_POOL_SIZE bytes).
         Accepts either a 10-element list/tuple or a dict keyed by (lane, 'tx'|'rx') / 'capture' / 'spare' / 0..9.
         """
         if isinstance(sizes, (list, tuple)):
@@ -1805,7 +1806,7 @@ class Loom:
     def _ring_push_sram(self, ring_idx, byte_val):
         r = self.rings[ring_idx]
         if r.space() > 0:
-            self.ring_mem[r.base + r.wr_ptr] = byte_val & 0xFF
+            self.ring_mem[(r.base + r.wr_ptr) % self.pool] = byte_val & 0xFF
             r.wr_ptr = (r.wr_ptr + 1) % r.size
             r.sram_level += 1
             r.total_written = (r.total_written + 1) & 0x3FF
@@ -1816,7 +1817,7 @@ class Loom:
         r = self.rings[ring_idx]
         if r.sram_level <= 0 or r.size == 0:
             return None
-        b = self.ring_mem[r.base + r.rd_ptr]
+        b = self.ring_mem[(r.base + r.rd_ptr) % self.pool]
         r.rd_ptr = (r.rd_ptr + 1) % r.size
         r.sram_level -= 1
         if to_stage:
@@ -1857,7 +1858,7 @@ class Loom:
 
     def _step_ring_arbiter(self):
         """
-        10-requester bounded round-robin arbiter for the single-port 1024 x 8 SRAM:
+        10-requester bounded round-robin arbiter for the single-port ring memory:
           0..3: lane 0..3 TX staging buffer refill
           4..7: lane 0..3 RX staging buffer drain
           8:    listener capture queue drain

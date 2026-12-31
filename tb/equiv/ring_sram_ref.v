@@ -14,14 +14,15 @@ module sram_1024x8_ref (
     output reg  [7:0] rdata
 );
 `ifdef LOOM_BEHAV_SRAM
-    reg [7:0] mem [0:1023];
+    // 31 Dec 2026: pool cut to 128 bytes to match src/ring_sram.v (addresses wrap modulo 128)
+    reg [7:0] mem [0:127];
 
     always @(posedge clk) begin
         if (ce) begin
             if (we)
-                mem[addr] <= wdata;
+                mem[addr[6:0]] <= wdata;
             else
-                rdata <= mem[addr];
+                rdata <= mem[addr[6:0]];
         end
     end
 `else
@@ -351,11 +352,11 @@ module ring_sram_ref #(
             // Default partition after reset: 8 lane rings x 96 B + capture 256 B + spare 0 B = 1024 B
             for (i = 0; i < NR; i = i + 1) begin
                 if (i < 8) begin
-                    r_base[i] <= i * 10'd96;
-                    r_size[i] <= 11'd96;
+                    r_base[i] <= i * 10'd16;   // 31 Dec 2026: default 8 x 16 B (128 B pool)
+                    r_size[i] <= 11'd16;
                 end else if (i == 8) begin
-                    r_base[i] <= 10'd768;
-                    r_size[i] <= 11'd256;
+                    r_base[i] <= 10'd0;
+                    r_size[i] <= 11'd0;
                 end else begin
                     r_base[i] <= 10'd0;
                     r_size[i] <= 11'd0;

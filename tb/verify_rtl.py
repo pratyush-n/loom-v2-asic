@@ -3,7 +3,7 @@ LOOM v2 RTL Verification Suite (Yosys Lint + Latch Check + CXXRTL Cycle-Accurate
 
 1. Runs Yosys `hierarchy -check`, `proc`, `check -assert`, and `select -assert-none t:$dlatch*`
    on every RTL block and top-level `tt_um_pratyush_n_loom`.
-2. Compiles `tt_um_pratyush_n_loom` (with -DLOOM_BEHAV_SRAM flop models of the 256x16 & 1024x8 SRAMs) via Yosys CXXRTL + g++
+2. Compiles `tt_um_pratyush_n_loom` (with -DLOOM_BEHAV_SRAM flop model of the 256x16 SRAM; the ring memory is flops) via Yosys CXXRTL + g++
    into a native C++ simulation shared library and drives the real Tiny Tapeout pins
    (`ui_in`, `uo_out`, `uio_in`, `uio_out`, `uio_oe`, `clk`, `rst_n`) over Mode-0 Host SPI!
 3. Verifies:

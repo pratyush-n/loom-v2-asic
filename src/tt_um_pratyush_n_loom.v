@@ -380,7 +380,7 @@ module tt_um_pratyush_n_loom #(
         .dbg_fetch_pc     (dbg_fetch_pc)
     );
 
-    // ---- Block 11: Ring SRAM (1024x8), Arbiter & Staging Buffers ----
+    // ---- Block 11: Ring memory (128x8 flops), Arbiter & Staging Buffers ----
     ring_sram #(
         .NLANES            (NLANES),
         .ENABLE_RING_CHAIN (ENABLE_RING_CHAIN)

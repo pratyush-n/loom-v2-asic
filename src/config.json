@@ -41,6 +41,8 @@
   "ERROR_ON_PDN_VIOLATIONS": 0,
   "//": "Detailed routing iterations capped below the default 64 so a run with a systematic problem still finishes inside the 6 h job limit (29 Dec run: 64 iterations took 5h38m).",
   "DRT_OPT_ITERS": 20,
+  "//": "Post-route antenna repair: in the 30 Dec run the first repair pass took routing DRC from 284 to 245 (antennas 28 -> 2) and the next two passes raised it to 480 and 725. Stop after one pass.",
+  "DRT_ANTENNA_REPAIR_ITERS": 1,
   "//": "Magic DRC flags many errors inside the SRAM macro (seen in the SG13G2 SRAM projects).",
   "//": "The Tiny Tapeout precheck runs the full KLayout DRC deck on the final GDS instead.",
   "RUN_MAGIC_DRC": 0,

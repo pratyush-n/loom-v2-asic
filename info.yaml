@@ -5,7 +5,7 @@ project:
   discord:      ""
   description:  "3-lane deterministic programmable protocol engine with 256x16 IMEM, 1024x8 ring SRAM, runtime route table, and auto-baud listener"
   language:     "Verilog"
-  clock_hz:     60000000
+  clock_hz:     50000000
   tiles:        "8x4"
   top_module:   "tt_um_pratyush_n_loom"
   # Source files live in ./src. Keep in sync with PROJECT_SOURCES in test/Makefile.

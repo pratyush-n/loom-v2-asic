@@ -16,11 +16,11 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles
 
-CLK_PS = 16666  # 60 MHz (even number of ps for the 1 ps sim precision)
+CLK_PS = 20000  # 50 MHz
 
 
 class LoomHost:
-    """Mode-0 host SPI bit-banger. HSCK = clk / (2 * half), default 7.5 MHz at 60 MHz."""
+    """Mode-0 host SPI bit-banger. HSCK = clk / (2 * half), default 6.25 MHz at 50 MHz."""
 
     def __init__(self, dut, half=4):
         self.dut = dut

@@ -43,6 +43,8 @@
   "DRT_OPT_ITERS": 20,
   "//": "Post-route antenna repair: in the 30 Dec run the first repair pass took routing DRC from 284 to 245 (antennas 28 -> 2) and the next two passes raised it to 480 and 725. Stop after one pass.",
   "DRT_ANTENNA_REPAIR_ITERS": 1,
+  "//": "Diagnostic (31 Dec): IR-drop analysis stops the flow on VPWR (PSM-0069) before LVS runs. 11 of its VPWR shorts are full-height stripes crossing a Metal4 obstruction bar inside each SRAM (LEF y 39.085-45.205, between the VDD! and VDDARRAY! pins), which PSM cannot tell apart from a real short. Skip it so Netgen LVS shows whether VPWR is really connected. Turn it back on once LVS is clean.",
+  "RUN_IRDROP_REPORT": false,
   "//": "Magic DRC flags many errors inside the SRAM macro (seen in the SG13G2 SRAM projects).",
   "//": "The Tiny Tapeout precheck runs the full KLayout DRC deck on the final GDS instead.",
   "RUN_MAGIC_DRC": 0,

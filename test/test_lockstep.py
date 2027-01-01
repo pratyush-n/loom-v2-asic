@@ -48,6 +48,11 @@ START_DELAY = int(os.environ.get('LOOM_START_DELAY', '3'))
 PHI_ADV = int(os.environ.get('LOOM_PHI_ADV', '-1'))
 
 
+# The lockstep tests read internal RTL signals (lane_start, probes), which the gate-level netlist
+# does not have, so they run on RTL only. The GL run (make GATES=yes) keeps test.py's pin-level tests.
+GL = os.environ.get("GATES") == "yes"
+
+
 def load(name):
     words, _, labels = assemble(open(os.path.join(PROG, name)).read())
     return words, labels
@@ -335,7 +340,7 @@ async def lockstep(dut, scen):
     assert i is None, f"{sc['name']}: first mismatch at cycle {i} after RUN: (rtl, model) = {diff}"
 
 
-@cocotb.test()
+@cocotb.test(skip=GL)
 async def lockstep_uart_tx(dut):
     await lockstep(dut, sc_uart_tx)
 
@@ -343,28 +348,28 @@ async def lockstep_uart_tx(dut):
 # Known RTL/model mismatch (22 Dec 2026). LDR timing now agrees (model changed to the RTL's serial
 # pull). Still different: an instruction popped from prefetch takes effect one cycle later in RTL
 # (ir register stage) than in the model, and the first SCK edge lands later after CS falls.
-@cocotb.test(expect_fail=True)
+@cocotb.test(expect_fail=True, skip=GL)
 async def lockstep_spi_flash(dut):
     await lockstep(dut, sc_spi_flash)
 
 
 # Known RTL/model mismatch (22 Dec 2026): first SET DRV lands 3 cycles later in RTL than in the
 # model; root cause not yet isolated.
-@cocotb.test(expect_fail=True)
+@cocotb.test(expect_fail=True, skip=GL)
 async def lockstep_i2c_eeprom(dut):
     await lockstep(dut, sc_i2c_eeprom)
 
 
-@cocotb.test()
+@cocotb.test(skip=GL)
 async def lockstep_autobaud(dut):
     await lockstep(dut, sc_autobaud)
 
 
-@cocotb.test()
+@cocotb.test(skip=GL)
 async def lockstep_autobaud_short(dut):
     await lockstep(dut, lambda: sc_autobaud(cpb=97, mode="SHORT", mbits=0))
 
 
-@cocotb.test()
+@cocotb.test(skip=GL)
 async def lockstep_autobaud_m5(dut):
     await lockstep(dut, lambda: sc_autobaud(cpb=150, mode="SYNC", mbits=5))

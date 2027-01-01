@@ -23,6 +23,8 @@
   "//": "If you need a custom clock configuration, read the following documentation first:",
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
+  "//": "Keep the I/O pad cells out of synthesis and resizing. LibreLane hands the pad library to ABC, and in the 31 Dec run 8 ABC used six sg13cmos5l_IOPadOut* pads as buffers; placement then failed (GRT-0010: pad _39733_ not placed).",
+  "EXTRA_EXCLUDED_CELLS": ["sg13cmos5l_IOPad*"],
   "//": "======== IHP SRAM macro (RM_IHPSG13_1P_256x16_c2_bm_bist) ========",
   "//": "Insert the Project.ExtendPowerStripes step (librelane_plugin_sram_pdn.py) after the PDN generator.",
   "meta": {"flow": "Classic", "substituting_steps": {"+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes"}},
